@@ -158,12 +158,14 @@ public sealed class YoloDetector : IDisposable
     /// <summary>加载时确认的预处理、推理与解码配置。</summary>
     private readonly DetectorOptions options;
     private readonly DetectorOptions decodeOptions;
+    private readonly DetectorOptions? boxHeadOptions;
     /// <summary>协调推理和释放操作的会话锁。</summary>
     private readonly object gate = new();
     /// <summary>仅属于本会话的 CPU 临时张量池。</summary>
     private readonly CpuTensorPool tensorPool = new();
     // Image APIs reuse private storage while holding the session lock through decoding.
     private Tensor? imageInput;
+    private ImagePreprocessor.ColumnMap? imageColumns;
     /// <summary>会话是否已经释放。</summary>
     private bool disposed;
     /// <summary>标记当前正在执行推理，用于拒绝回调触发的重入。</summary>
@@ -236,6 +238,11 @@ public sealed class YoloDetector : IDisposable
             model = Path.GetExtension(path).ToLowerInvariant() switch { ".onnx" => new OnnxModel(path, ops, this.options.LayerCompleted), ".pt" or ".pth" => new PtModel(path, ops, this.options.LayerCompleted), ".sytrain" => LoadTrainingModel(path, ops, this.options.LayerCompleted), _ => throw new NotSupportedException("Use .pt/.pth, .onnx or .sytrain.") };
             Info = new(Path.GetExtension(path).ToLowerInvariant() switch { ".onnx" => "ONNX", ".sytrain" => "SYTRAIN", _ => "PT" }, model.Names, model.ClassCount, model.Task, model.EndToEnd, model.InputShape, model.KeypointShape);
             decodeOptions = EffectiveOptions();
+            if (model is PtModel && this.options.LayerCompleted is null && this.options.Precision == InferencePrecision.Float32 &&
+                this.options.CalibrationCollector is null && decodeOptions.Task == model.Task && model.Task is YoloTask.Segmentation or YoloTask.Pose &&
+                decodeOptions.OutputLayout == model.PreferredLayout && decodeOptions.ClassCount == model.ClassCount &&
+                (model.Task != YoloTask.Pose || model.KeypointShape.AsSpan().SequenceEqual([decodeOptions.KeypointCount, decodeOptions.KeypointDimensions])))
+                boxHeadOptions = decodeOptions with { Task = YoloTask.Detection };
         }
         catch { backend.Dispose(); throw; }
     }
@@ -270,8 +277,9 @@ public sealed class YoloDetector : IDisposable
         if (inferenceRunning) throw new InvalidOperationException("Reentrant inference on the same session is not supported.");
     }
 
-    private Tensor[] RunInference(Tensor nchw, bool borrowOutputs)
+    private Tensor[] RunInference(Tensor nchw, bool borrowOutputs, bool boxesOnly = false)
     {
+        Tensor[] RunModel() => boxesOnly ? ((PtModel)model).Run(nchw, boxesOnly: true) : model.Run(nchw);
         CheckPredictionState();
         if (Tensor.Count(nchw.Shape) != nchw.Length) throw new ArgumentException("Input tensor shape does not match its storage.", nameof(nchw));
         var outerPool = CpuTensorPool.Current;
@@ -284,19 +292,19 @@ public sealed class YoloDetector : IDisposable
             {
                 CpuTensorPool.Current = tensorPool;
                 DeviceScope.Current = null;
-                var outputs = model.Run(nchw);
+                var outputs = RunModel();
                 return borrowOutputs ? outputs : tensorPool.DetachOutputs(outputs);
             }
 
             CpuTensorPool.Current = null;
             var outputPool = borrowOutputs ? tensorPool : null;
             var replay = options.LayerCompleted is null ? backend as VulkanBackend : null;
-            if (replay is not null && replay.TryReplay(nchw, out var cached, outputPool)) return cached;
+            if (replay is not null && replay.TryReplay(nchw, out var cached, outputPool, boxesOnly)) return cached;
             device.BeginFrame();
             try
             {
-                replay?.BeginReplayCapture(nchw);
-                var outputs = model.Run(nchw);
+                replay?.BeginReplayCapture(nchw, boxesOnly);
+                var outputs = RunModel();
                 if (outputPool is not null && backend is VulkanBackend vulkan) vulkan.DownloadFrameOutputs(outputs, outputPool);
                 else device.MaterializeOutputs(outputs);
                 return outputs;
@@ -365,12 +373,14 @@ public sealed class YoloDetector : IDisposable
             CheckPredictionState();
             int tw = model.InputShape.ElementAtOrDefault(3) > 0 ? model.InputShape[3] : options.Width;
             int th = model.InputShape.ElementAtOrDefault(2) > 0 ? model.InputShape[2] : options.Height;
-            var (input, transform) = ImagePreprocessor.Letterbox(pixels, width, height, tw, th, bgr, rowStride, imageInput);
+            var (input, transform) = ImagePreprocessor.Letterbox(pixels, width, height, tw, th, bgr, rowStride, imageInput, ref imageColumns);
             imageInput = input;
             try
             {
-                var outputs = RunInference(input, borrowOutputs: true);
-                var effective = confidence == decodeOptions.Confidence ? decodeOptions : decodeOptions with { Confidence = confidence };
+                bool boxesOnly = !decodeMasks && boxHeadOptions is not null;
+                var outputs = RunInference(input, borrowOutputs: true, boxesOnly);
+                var effective = boxesOnly ? boxHeadOptions! : decodeOptions;
+                if (confidence != effective.Confidence) effective = effective with { Confidence = confidence };
                 return VisionDecoder.Decode(outputs, transform, effective, decodeMasks);
             }
             finally { tensorPool.ReturnAll(); }
@@ -398,6 +408,7 @@ public sealed class YoloDetector : IDisposable
             if (disposed) return;
             disposed = true;
             imageInput = null;
+            imageColumns = null;
             backend.Dispose();
             tensorPool.Clear();
         }
@@ -429,7 +440,7 @@ public static class ComputeBackends
 }
 
 /// <summary>把已有解码器提供的三通道图像转换为归一化 NCHW 输入。</summary>
-public static class ImagePreprocessor
+public static partial class ImagePreprocessor
 {
     /// <summary>按目标尺寸等比例缩放图像，以 114 灰度填边，并用双线性插值写入 RGB FP32 平面。</summary>
     /// <param name="pixels">按行排列的 RGB24 或 BGR24 三通道字节数据。</param>
@@ -443,10 +454,13 @@ public static class ImagePreprocessor
     /// <exception cref="ArgumentException">图像或目标尺寸不是正数、行跨度不足，或图像缓冲区长度不够。</exception>
     /// <exception cref="OverflowException">图像尺寸或字节跨度计算超过 Int32 范围。</exception>
     public static (Tensor Input, Letterbox Transform) Letterbox(ReadOnlySpan<byte> pixels, int width, int height, int targetWidth, int targetHeight, bool bgr = false, int rowStride = 0)
-        => Letterbox(pixels, width, height, targetWidth, targetHeight, bgr, rowStride, reuse: null);
+    {
+        ColumnMap? columns = null;
+        return Letterbox(pixels, width, height, targetWidth, targetHeight, bgr, rowStride, null, ref columns);
+    }
 
     internal static unsafe (Tensor Input, Letterbox Transform) Letterbox(ReadOnlySpan<byte> pixels, int width, int height, int targetWidth, int targetHeight,
-                                                                         bool bgr, int rowStride, Tensor? reuse)
+                                                                         bool bgr, int rowStride, Tensor? reuse, ref ColumnMap? cachedColumns)
     {
         if (width <= 0 || height <= 0 || targetWidth <= 0 || targetHeight <= 0) throw new ArgumentException("Image dimensions must be positive.");
         rowStride = rowStride == 0 ? checked(width * 3) : rowStride;
@@ -472,16 +486,11 @@ public static class ImagePreprocessor
             }
         }
 
-        var x0Map = new int[rw]; var x1Map = new int[rw]; var fractions = new float[rw];
-        for (int x = 0; x < rw; x++)
-        {
-            float sx = Math.Clamp((x + .5f) * width / rw - .5f, 0, width - 1);
-            int left = (int)sx;
-            x0Map[x] = left * 3;
-            x1Map[x] = Math.Min(left + 1, width - 1) * 3;
-            fractions[x] = sx - left;
-        }
-        int red = bgr ? 2 : 0, blue = 2 - red;
+        if (cachedColumns is null || cachedColumns.SourceWidth != width || cachedColumns.Left.Length != rw)
+            cachedColumns = new ColumnMap(width, rw);
+        var columns = cachedColumns;
+        // Within this bound the half-pixel products are exactly representable in FP32.
+        bool copyPixels = width == rw && height == rh && width <= 2048 && height <= 2048;
         fixed (byte* source = pixels) fixed (float* destination = output)
         {
             nint sourceAddress = (nint)source, targetAddress = (nint)destination;
@@ -492,13 +501,20 @@ public static class ImagePreprocessor
                 float fy = sy - y0, wy = 1 - fy;
                 byte* top = (byte*)sourceAddress + y0 * rowStride, bottom = (byte*)sourceAddress + y1 * rowStride;
                 float* r = (float*)targetAddress + (y + py) * targetWidth + px, g = r + plane, b = g + plane;
-                for (int x = 0; x < rw; x++)
+                if (bgr) { float* swap = r; r = b; b = swap; }
+                if (copyPixels)
                 {
-                    int left = x0Map[x], right = x1Map[x];
-                    float fx = fractions[x], wx = 1 - fx;
-                    r[x] = Sample(top + red, bottom + red, left, right, wx, fx, wy, fy);
+                    CopyRgbRow(top, r, g, b, rw);
+                    return;
+                }
+                int x = ResizeRgbVectors(top, bottom, r, g, b, columns, wy, fy);
+                for (; x < rw; x++)
+                {
+                    int left = columns.Left[x], right = columns.Right[x];
+                    float fx = columns.Fraction[x], wx = 1 - fx;
+                    r[x] = Sample(top, bottom, left, right, wx, fx, wy, fy);
                     g[x] = Sample(top + 1, bottom + 1, left, right, wx, fx, wy, fy);
-                    b[x] = Sample(top + blue, bottom + blue, left, right, wx, fx, wy, fy);
+                    b[x] = Sample(top + 2, bottom + 2, left, right, wx, fx, wy, fy);
                 }
             }
             if ((long)rw * rh >= 32768) Parallel.For(0, rh, Row); else for (int y = 0; y < rh; y++) Row(y);
@@ -532,11 +548,12 @@ public static class DetectionDecoder
     /// <param name="output">单图检测头的三维输出张量。</param>
     /// <param name="transform">预处理记录的缩放、填边和原图尺寸。</param>
     /// <param name="options">推理和解码配置；null 使用默认配置。</param>
+    /// <param name="extraFields">端到端输出每行在检测框字段之后的附加字段数。</param>
     /// <returns>检测框与对应输出锚点编号的列表。</returns>
     /// <exception cref="ArgumentException">变换、候选配置、类别数量或输出布局不合法，或自动布局存在歧义。</exception>
     /// <exception cref="NotSupportedException">输出不是批量为 1 的三维张量。</exception>
     /// <exception cref="OverflowException">端到端类别编号超出 Int32 范围。</exception>
-    internal static IReadOnlyList<(Detection Box, int Anchor)> DecodeIndexed(Tensor output, Letterbox transform, DetectorOptions? options = null)
+    internal static IReadOnlyList<(Detection Box, int Anchor)> DecodeIndexed(Tensor output, Letterbox transform, DetectorOptions? options = null, int extraFields = 0)
     {
         options ??= new();
         if (transform.SourceWidth <= 0 || transform.SourceHeight <= 0 || transform.TargetWidth <= 0 || transform.TargetHeight <= 0 || !float.IsFinite(transform.ScaleX) || !float.IsFinite(transform.ScaleY) || transform.ScaleX <= 0 || transform.ScaleY <= 0 || options.MaxDetections <= 0 || options.MaxCandidates <= 0 || options.ClassCount < 0) throw new ArgumentException("Invalid decode transform/options.");
@@ -555,7 +572,7 @@ public static class DetectionDecoder
         }
         bool end2end = layout == OutputLayout.EndToEnd, channelsFirst = layout == OutputLayout.ChannelsFirst;
         int count = channelsFirst ? output.Shape[2] : output.Shape[1], fields = channelsFirst ? output.Shape[1] : output.Shape[2];
-        if (fields < 5 || end2end && fields != 6) throw new ArgumentException("Invalid detection output.");
+        if (fields < 5 || end2end && fields != 6L + extraFields) throw new ArgumentException("Invalid detection output.");
         var candidates = new List<(Detection Box, int Anchor)>();
         int classFields = options.ClassCount > 0 ? 4 + options.ClassCount : fields;
         if (!end2end && (classFields < 5 || classFields > fields)) throw new ArgumentException("ClassCount does not match output.");

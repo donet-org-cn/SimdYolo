@@ -40,6 +40,7 @@ CpuPackedGemmTests.Run(Test);
 CpuPointwise24Tests.Run(Test);
 CpuActivationTests.Run(Test);
 MaskPipelineTests.Run(Test);
+ImageInferenceTests.Run(Test, args.Contains("--vulkan"));
 CpuExecutorTests.Run(Test);
 CpuHeadOptimizationTests.Run(Test);
 CpuHeadCoordinatesTests.Run(Test, args.Contains("--vulkan"));

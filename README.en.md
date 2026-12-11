@@ -38,10 +38,10 @@ Open [http://127.0.0.1:5188](http://127.0.0.1:5188), select a model and a CPU or
 ~~~sh
 dotnet new console -f net10.0 -o SimdYoloDemo
 cd SimdYoloDemo
-dotnet add package SimdYolo --version 0.11.6
+dotnet add package SimdYolo --version 0.11.7
 ~~~
 
-Save the [YOLOv8n weights](https://media.githubusercontent.com/media/donet-org-cn/SimdYolo/v0.11.6/models/pt/yolov8n.pt) as `yolov8n.pt` in the project directory, then replace `Program.cs` with the following.
+Save the weights as `yolov8n.pt` in the project directory, then replace `Program.cs` with the example below. [Download YOLOv8n weights](https://media.githubusercontent.com/media/donet-org-cn/SimdYolo/v0.11.7/models/pt/yolov8n.pt)
 
 ~~~csharp
 using SimdYolo;
@@ -70,22 +70,20 @@ foreach (var instance in detector.Predict(rgb24, width, height))
 
 Use your image library to decode a picture to tightly packed RGB24 bytes in R, G, B order and save it as `image.rgb`. For a 640×480 image, run `dotnet run -- image.rgb 640 480`. Set the device to `ComputeDevice.Vulkan` to use Vulkan on a compatible system. Reuse one `YoloDetector` for successive frames.
 
-To fine-tune a detection head, run `dotnet add package SimdYolo.Training --version 0.11.6` and prepare a dataset using the [training guide](docs/training.md).
+Call `detector.Detect(rgb24, width, height)` when you only need boxes. To fine-tune a detection head, run `dotnet add package SimdYolo.Training --version 0.11.7` and prepare a detection dataset. [Training guide](docs/training.md)
 
 ## Performance
 
-Version 0.11.6 was compared with NuGet 0.11.5 on the same Windows system using a Core i7-12700, an RTX 3060, 640×640 FP32 inputs, single-frame inference, eight P-cores and AVX-512 off. Image timings include preprocessing and postprocessing. Vulkan timings include upload and readback.
+Version 0.11.7 was compared with NuGet 0.11.6 on the same Windows system using a Core i7-12700, an RTX 3060, 640×640 FP32 single-frame inputs, and AVX-512 disabled. Median timings are shown from 0.11.6 to 0.11.7. Image timings include preprocessing and postprocessing. Vulkan timings include upload and readback.
 
-| Model and metric | NuGet 0.11.5 | 0.11.6 |
+| PT model and API | CPU ms | Vulkan ms |
 | --- | ---: | ---: |
-| YOLO26n-seg PT CPU image median | 41.54 ms | 36.62 ms |
-| YOLO26n-seg PT CPU time per image | 243.75 ms | 200.81 ms |
-| YOLO26n-seg PT Vulkan forward median | 6.57 ms | 5.95 ms |
-| YOLOv8n PT Vulkan image median | 7.03 ms | 4.67 ms |
-| YOLOv8n PT CPU image peak working set | 484.67 MiB | 222.25 MiB |
-| YOLOv8n PT Vulkan intermediate buffer capacity | 224.00 MiB | 140.30 MiB |
+| YOLO26n-seg · `Detect` boxes | 36.96 → 24.62 | 6.25 → 4.31 |
+| YOLO26n-pose · `Detect` boxes | 28.41 → 22.47 | 5.13 → 4.10 |
+| YOLO26n-seg · `Predict` with masks | 34.46 → 33.01 | 7.16 → 6.56 |
+| YOLOv8n · `Predict` image detection | 25.56 → 24.40 | 4.69 → 4.26 |
 
-YOLOv8n CPU image P95 increased from 35.60 ms to 36.83 ms. YOLO26n-seg ONNX CPU forward peak working set increased by 31.1 MiB. [0.11.6 release notes](docs/releases/v0.11.6.md) · [Full measurements and output checks](artifacts/inference-forward-performance-2026-11-18.md)
+Median latency improved in 15 of 16 configurations. The CPU working set for YOLO26n-seg PT box detection fell from 205.3 to 168.1 MiB. The YOLOv8n PT Vulkan `PredictRaw` median increased from 4.02 to 4.08 ms. [0.11.7 release notes](docs/releases/v0.11.7.md) · [Full measurements and output checks](artifacts/inference-performance-2026-12-11.md)
 
 [Historical AVX-512 comparison](docs/releases/v0.11.5.md) · [0.11.4 CPU and Vulkan optimization](artifacts/cpu-gpu-optimization-2026-11-11.md) · [0.11.2 comparison with PyTorch and ONNX Runtime across 11 models](artifacts/runtime-comparison-0.11.2.md) · [Startup and first inference](artifacts/startup-optimization-0.11.3.md) · [Image and mask performance](artifacts/image-pipeline-optimization-0.11.1.md) · [Training performance](artifacts/training-optimization-0.10.1.md)
 

@@ -45,16 +45,15 @@ internal sealed class CpuMaskDecoder
         int left = (int)MathF.Floor(box.X), top = (int)MathF.Floor(box.Y), right = (int)MathF.Ceiling(box.X + box.Width), bottom = (int)MathF.Ceiling(box.Y + box.Height), width = right - left, height = bottom - top;
         var values = new float[checked(width * height)];
         int beginX = Math.Max(left, (int)MathF.Ceiling(box.X)), beginY = Math.Max(top, (int)MathF.Ceiling(box.Y));
-        float[] low = ArrayPool<float>.Shared.Rent(plane), horizontal = ArrayPool<float>.Shared.Rent(checked(width * 2));
+        if (beginX >= right || beginY >= bottom) return new(left, top, width, height, values);
+        int firstY = y0[beginY], rows = y1[bottom - 1] + 1 - firstY;
+        int firstX = x0[beginX], endX = x1[right - 1] + 1;
+        float[] low = ArrayPool<float>.Shared.Rent(rows * mw), horizontal = ArrayPool<float>.Shared.Rent(checked(width * 2));
         try
         {
-            low.AsSpan(0, plane).Clear();
-            for (int c = 0; c < coefficients.Length; c++)
-            {
-                float weight = coefficients[c]; var vw = new Vector<float>(weight); int i = 0, offset = c * plane;
-                for (; i <= plane - Vector<float>.Count; i += Vector<float>.Count) (new Vector<float>(low, i) + vw * new Vector<float>(prototype, offset + i)).CopyTo(low, i);
-                for (; i < plane; i++) low[i] += weight * prototype[offset + i];
-            }
+            // Only the bilinear footprint of this instance contributes to its mask.
+            // Keep the original row stride so the interpolation maps can be shared across instances.
+            ProjectRegion(prototype, coefficients, plane, mw, firstY, rows, firstX, endX, low);
             fixed (float* lp = low, output = values, xp = fx, hp = horizontal)
             fixed (int* ax = x0, bx = x1)
             {
@@ -62,7 +61,7 @@ internal sealed class CpuMaskDecoder
                 float* upper = hp; float* lower = hp + width; int upperRow = -1, lowerRow = -1, columns = right - beginX;
                 for (int y = beginY; y < bottom; y++)
                 {
-                    int firstRow = y0[y] * mw, secondRow = y1[y] * mw, destination = (y - top) * width + beginX - left;
+                    int firstRow = (y0[y] - firstY) * mw, secondRow = (y1[y] - firstY) * mw, destination = (y - top) * width + beginX - left;
                     if (firstRow == lowerRow) { float* swap = upper; upper = lower; lower = swap; (upperRow, lowerRow) = (lowerRow, upperRow); }
                     if (firstRow != upperRow) { InterpolateRow(lp + firstRow, ax, bx, xp, beginX, right, upper); upperRow = firstRow; }
                     if (secondRow != firstRow && secondRow != lowerRow) { InterpolateRow(lp + secondRow, ax, bx, xp, beginX, right, lower); lowerRow = secondRow; }
@@ -78,6 +77,33 @@ internal sealed class CpuMaskDecoder
             return new(left, top, width, height, values);
         }
         finally { ArrayPool<float>.Shared.Return(low); ArrayPool<float>.Shared.Return(horizontal); }
+    }
+
+    private static void ProjectRegion(float[] prototype, float[] coefficients, int plane, int stride,
+                                      int firstY, int rows, int firstX, int endX, float[] low)
+    {
+        int columns = endX - firstX, sourceStart = firstY * stride;
+        if (columns == stride) { columns = rows * stride; rows = 1; }
+        for (int y = 0; y < rows; y++)
+        {
+            int start = y * stride + firstX, end = start + columns, x = start;
+            for (; x <= end - Vector<float>.Count; x += Vector<float>.Count)
+            {
+                var sum = Vector<float>.Zero;
+                int offset = sourceStart + x;
+                for (int c = 0; c < coefficients.Length; c++, offset += plane)
+                    sum += new Vector<float>(coefficients[c]) * new Vector<float>(prototype, offset);
+                sum.CopyTo(low, x);
+            }
+            for (; x < end; x++)
+            {
+                float sum = 0;
+                int offset = sourceStart + x;
+                for (int c = 0; c < coefficients.Length; c++, offset += plane)
+                    sum += coefficients[c] * prototype[offset];
+                low[x] = sum;
+            }
+        }
     }
 
     /// <summary>把一个原型行插值到实例的有效列，结果缓存供多条输出行重复使用。</summary>

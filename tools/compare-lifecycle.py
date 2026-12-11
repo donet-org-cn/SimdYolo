@@ -154,12 +154,15 @@ def main():
     parser.add_argument("--min-frames", type=int, default=40)
     parser.add_argument("--input", type=Path, required=True, help="Preprocessed FP32 NCHW input, or raw RGB24 bytes with --rgb-size")
     parser.add_argument("--rgb-size", nargs=2, type=int, metavar=("WIDTH", "HEIGHT"), help="Time the complete Predict call on tightly packed RGB24 pixels")
+    parser.add_argument("--boxes-only", action="store_true", help="Time Detect on RGB24 input and save the returned boxes")
     parser.add_argument("--output", type=Path, default=ROOT / "artifacts/lifecycle-comparison.json")
     parser.add_argument("--cache-mode", choices=["inherited", "disabled", "isolated"], default="inherited", help="inherited preserves environment/defaults; disabled turns application caches off; isolated uses a fresh per-window cache directory")
     parser.add_argument("--timeout", type=float, default=600, help="Timeout for each isolated worker, in seconds")
     parser.add_argument("--overwrite", action="store_true", help="Replace the report; earlier raw-output directories remain intact")
     parser.add_argument("--dry-run", action="store_true", help="Validate inputs and print the schedule without building or measuring")
     args = parser.parse_args()
+    if args.boxes_only and not args.rgb_size:
+        parser.error("--boxes-only requires --rgb-size")
     if (args.windows_high_qos or args.windows_affinity is not None) and os.name != "nt":
         parser.error("HighQoS and hexadecimal affinity options require Windows")
     if args.windows_affinity is not None and not 0 < args.windows_affinity < 2**64:
@@ -227,7 +230,7 @@ def main():
               "ToolSources": [{"Path": str(path.relative_to(ROOT)), "Sha256": sha256(path)} for path in sources],
               "WorkerSha256": sha256(template / "SimdYolo.LifecycleBenchmark.dll"), "CacheMode": args.cache_mode,
               "Settings": {"Size": args.size, "Threads": args.threads, "WindowsHighQosRequested": args.windows_high_qos,
-                           "WindowsAffinity": args.windows_affinity, "RgbSize": args.rgb_size,
+                           "WindowsAffinity": args.windows_affinity, "RgbSize": args.rgb_size, "BoxesOnly": args.boxes_only,
                            "WarmupFrames": args.warmup, "DurationSeconds": args.duration, "MinimumFrames": args.min_frames, "Repeats": args.repeats},
               "Definitions": {
                   "ModelLoadMs": "YoloDetector construction, including backend creation, model parsing and weight preparation.",
@@ -268,6 +271,8 @@ def main():
                                str(args.duration), str(args.size), str(args.threads), str(args.min_frames)]
                     if args.rgb_size:
                         command.extend(map(str, args.rgb_size))
+                        if args.boxes_only:
+                            command.append("--boxes-only")
                     print(f"[{sequence}/{len(cases) * args.repeats * 4}] {model} {fmt} {backend} {variant}", flush=True)
                     started = time.perf_counter()
                     worker = subprocess.run(command, cwd=ROOT, env=environment, capture_output=True, text=True,

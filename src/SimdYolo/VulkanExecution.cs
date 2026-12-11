@@ -304,6 +304,9 @@ public sealed unsafe partial class VulkanBackend
         parameters[4] = (uint)(shape[1] - 4);
         parameters[6] = xyxy ? 1u : 0u;
         parameters[7] = (uint)shape[2];
+        const uint classesPerGroup = 8;
+        uint classGroups = parameters[4] is >= 16 and <= 65534 * classesPerGroup ? (parameters[4] + classesPerGroup - 1) / classesPerGroup : 0;
+        parameters[9] = classGroups > 0 ? classesPerGroup : 0;
         parameters[30] = (uint)(destination.Offset % 256 / 4);
         foreach (var (boxes, scores, stride) in levels)
         {
@@ -317,7 +320,7 @@ public sealed unsafe partial class VulkanBackend
             parameters[5] = DeviceOps.Bits(stride);
             parameters[28] = (uint)(regression.Offset % 256 / 4);
             parameters[29] = (uint)(classification.Offset % 256 / 4);
-            Dispatch(pipeline, regression, classification, destination, zero, parameters, (items + 255) / 256);
+            Dispatch(pipeline, regression, classification, destination, zero, parameters, (items + 255) / 256, 1 + classGroups);
             parameters[8] += spatial;
         }
         return output;

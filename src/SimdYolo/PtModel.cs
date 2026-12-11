@@ -181,7 +181,9 @@ internal sealed partial class PtModel : IModel
     /// <returns>检测张量或分割检测张量与原型张量组成的模型输出数组。</returns>
     /// <exception cref="ArgumentException">输入不是 RGB NCHW，或高宽不是 32 的整数倍。</exception>
     /// <exception cref="InvalidDataException">路由所需的中间张量不存在。</exception>
-    public Tensor[] Run(Tensor input)
+    public Tensor[] Run(Tensor input) => Run(input, boxesOnly: false);
+
+    internal Tensor[] Run(Tensor input, bool boxesOnly)
     {
         if (input.Rank != 4 || input.Shape[1] != 3 || input.Shape[2] % 32 != 0 || input.Shape[3] % 32 != 0) throw new ArgumentException("PT YOLO expects NCHW RGB, height/width multiples of 32.");
         if (trainedImageSize > 0 && (input.Shape[2] != trainedImageSize || input.Shape[3] != trainedImageSize)) throw new ArgumentException("训练归档推理尺寸必须与保存时一致。");
@@ -201,7 +203,10 @@ internal sealed partial class PtModel : IModel
                 long started = trace is not null ? System.Diagnostics.Stopwatch.GetTimestamp() : 0;
                 if (extractingFeatures && i == layers.Length - 1)
                     return ((object[])argument).Cast<Tensor>().ToArray();
-                result = Forward(layers[i], argument); values[i] = result;
+                result = boxesOnly && i == layers.Length - 1
+                    ? Detect(layers[i], ((object[])argument).Cast<Tensor>().ToArray())
+                    : Forward(layers[i], argument);
+                values[i] = result;
                 if (trace is not null && ops.Backend is IDeviceBackend device) device.Flush();
                 trace?.Invoke(new(i.ToString(), layers[i].Type.Name, System.Diagnostics.Stopwatch.GetElapsedTime(started).TotalMilliseconds));
                 foreach (int index in from[i]) if (index >= 0 && --remaining[index] == 0) values[index] = null;
@@ -223,6 +228,15 @@ internal sealed partial class PtModel : IModel
     /// <param name="x">参与计算的输入张量。</param>
     /// <returns>模块前向输出张量。</returns>
     private Tensor F(PyObject m, Tensor x) => (Tensor)Forward(m, x);
+
+    private Tensor RunBranch(PyObject module, object input)
+    {
+        if (CpuTensorPool.Current is not { } pool) return (Tensor)Forward(module, input);
+        int start = pool.BeginBranch();
+        Tensor? result = null;
+        try { return result = (Tensor)Forward(module, input); }
+        finally { pool.EndBranch(start, result); }
+    }
     /// <summary>按名称取出一个子模块并执行其前向计算。</summary>
     /// <param name="m">要执行的符号模块。</param>
     /// <param name="key">要读取的属性或子模块名称。</param>
@@ -307,7 +321,23 @@ internal sealed partial class PtModel : IModel
             case "C3k2":
             case "C2fCIB":
             case "C2fPSA":
-                var ys = Chunk(C(p, "cv1", X())).ToList(); foreach (var m in p.Child("m").Children) ys.Add(F(m, ys[^1])); return CConcat(p, "cv2", ys);
+                var stem = C(p, "cv1", X());
+                int half = stem.Shape[1] / 2;
+                if (half * 2 != stem.Shape[1]) throw new ArgumentException("Split sizes mismatch.");
+                var blocks = p.Child("m").Children;
+                var ys = new Tensor[1 + blocks.Length];
+                // The first two concat inputs are the two halves in their original order.
+                ys[0] = stem;
+                if (blocks.Length > 0)
+                {
+                    var branch = TensorOps.SliceAxis(stem, 1, half, half);
+                    for (int i = 0; i < blocks.Length; i++)
+                    {
+                        branch = RunBranch(blocks[i], branch);
+                        ys[i + 1] = branch;
+                    }
+                }
+                return CConcat(p, "cv2", ys);
             case "C3": case "C3k": case "RepCSP": case "RepNCSP": return CConcat(p, "cv3", [C(p, "m", C(p, "cv1", X())), C(p, "cv2", X())]);
             case "SPPF":
                 var sp = new List<Tensor> { C(p, "cv1", X()) }; for (int i = 0; i < p.Int("n", 3); i++) sp.Add(C(p, "m", sp[^1]));
@@ -347,15 +377,16 @@ internal sealed partial class PtModel : IModel
                 for (int i = 0; i < refineBranches.Length; i++)
                 {
                     var higher = F(refineBranches[i], protoFeatures[i + 1]);
-                    refined = Add(refined, TensorOps.ResizeNearest(higher, higher.Shape[2] * (1 << (i + 1)), higher.Shape[3] * (1 << (i + 1))));
+                    refined = TensorOps.AddNearest(refined, higher, higher.Shape[2] * (1 << (i + 1)), higher.Shape[3] * (1 << (i + 1)));
                 }
                 return C(p, "cv3", C(p, "cv2", C(p, "upsample", C(p, "cv1", C(p, "feat_fuse", refined)))));
             case "Segment":
             case "Segment26":
                 var features = ((object[])input).Cast<Tensor>().ToArray();
-                var proto = p.Child("proto").Type.Name == "Proto26" ? (Tensor)Forward(p.Child("proto"), features.Cast<object>().ToArray()) : C(p, "proto", features[0]);
+                var protoModule = p.Child("proto");
+                var proto = RunBranch(protoModule, protoModule.Type.Name == "Proto26" ? features : features[0]);
                 bool segmentEndToEnd = ModelInfo.IsEndToEnd(p); var maskBranches = p.Child(segmentEndToEnd ? "one2one_cv4" : "cv4").Children;
-                var coefficients = features.Select((t, i) => F(maskBranches[i], t).Reshape(t.Shape[0], p.Int("nm"), t.Shape[2] * t.Shape[3])).ToArray();
+                var coefficients = features.Select((t, i) => RunBranch(maskBranches[i], t).Reshape(t.Shape[0], p.Int("nm"), t.Shape[2] * t.Shape[3])).ToArray();
                 var maskHead = CompleteInstanceHead(p, Detect(p, features, false), coefficients, segmentEndToEnd);
                 return new[] { maskHead, proto };
             case "Pose":
@@ -367,7 +398,7 @@ internal sealed partial class PtModel : IModel
                 var pointLevels = new List<Tensor>(); var stride = (Tensor)p.Get("stride")!;
                 for (int level = 0; level < features.Length; level++)
                 {
-                    var t = features[level]; int kpSpatial = t.Shape[2] * t.Shape[3]; var rawPoints = F(keypointBranches[level], t);
+                    var t = features[level]; int kpSpatial = t.Shape[2] * t.Shape[3]; var rawPoints = RunBranch(keypointBranches[level], t);
                     if (pose26) rawPoints = F(projections[level], rawPoints);
                     if (DeviceScope.For(rawPoints) is not null) { pointLevels.Add(DeviceOps.DecodePose(rawPoints, kpShape[0], kpShape[1], stride.Data[level], pose26)); continue; }
                     if (CpuPose.Enabled && kpShape[1] is 2 or 3)
@@ -499,7 +530,7 @@ internal sealed partial class PtModel : IModel
         }
         return Finish(TensorOps.Concat(decoded, 2));
 
-        DetectionHeadLevel RunLevel(int i) => new(F(boxes[i], inputs[i]), F(classes[i], inputs[i]), stride.Data[i]);
+        DetectionHeadLevel RunLevel(int i) => new(RunBranch(boxes[i], inputs[i]), RunBranch(classes[i], inputs[i]), stride.Data[i]);
         Tensor Finish(Tensor output) => end2end && selectEndToEnd ? EndToEndTopK(output, p.Int("max_det", 300), nc) : output;
     }
 

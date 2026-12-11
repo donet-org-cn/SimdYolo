@@ -1,0 +1,1069 @@
+{
+  "Baseline": "NuGet 0.11.6",
+  "SignedPackageSha256": "3354b2ceb30fe814c6338aafcc389ac55c24df8505baad6036ab13f36278735a",
+  "Hardware": {
+    "CPU": "Intel Core i7-12700",
+    "GPU": "NVIDIA GeForce RTX 3060",
+    "GPUDriver": "610.88",
+    "OS": "Windows x64 10.0.28000",
+    "Runtime": ".NET 10.0.15"
+  },
+  "Settings": {
+    "Warmup": 40,
+    "Seconds": 2,
+    "MinFrames": 45,
+    "Environment": {
+      "DOTNET_PROCESSOR_COUNT": "8",
+      "SIMDYOLO_CPU_AVX512": "0",
+      "SIMDYOLO_VULKAN_CACHE": "0",
+      "SIMDYOLO_BENCHMARK_AFFINITY": "5555",
+      "SIMDYOLO_BENCHMARK_HIGH_QOS": "1"
+    },
+    "DLLs": {
+      "baseline": "78119e2fe41328761cbb65dc4b6494653cc37b7698a1f162e1edd1771a94331f",
+      "candidate": "8ddb850ae5fd2cbf628517b90de4e120826b2727ba1abb30a39ff92658e6a2ff"
+    },
+    "Inputs": {
+      "bus.rgb": "8739ae2c34b8713bcc185201414014011b601159d5ec717275e4a2625f9fbded",
+      "perf-bus.f32": "4312bccf98b9fcd92bbb73c7530f757d62bebb46da5a585bf1da1d642d8040af",
+      "plate-input.rgb": "3e470f84d0d1523599881e3a679d7323e49e4deb20bc8928ea7cb49c8d0c5cda"
+    },
+    "Models": {
+      "pt/yolo26n-seg.pt": "361fbfabab285c3237700b6bb91d7ecfa602cd945fffda8dbe1242829b71e73f",
+      "pt/yolov8n.pt": "f59b3d833e2ff32e194b5bb8e08d211dc7c5bdf144b90d2c8412c47ccfc83b36",
+      "pt/yolo26n-pose.pt": "eb3bb8268828aeaf515cec23a4bfafd793944a86fe9af94ba7823609c14522a9",
+      "onnx/yolo26n-seg.onnx": "ca315b9709f316949a17f5c606afcf8bfda46c6fca85fd120f01a8af7eac8668",
+      "plate/plate.onnx": "821cce83d7555db4f944b306627ff1b50445c3e99fa05cb5429515196bddab07"
+    },
+    "Worker": "a3c4c85089d38c1b0ba4a90298b74f39cfb43be01ea89e626405acbf12220f5a",
+    "Plate": {
+      "RgbWidth": 640,
+      "RgbHeight": 474,
+      "CpuThreads": 4,
+      "Confidence": 0.25,
+      "MaxDetections": 300,
+      "SourcePhotoSha256": "02ba607d6d89c54c0b7eca4061958f9da321c6c88e342328ab6ed8f7a6b37022"
+    }
+  },
+  "Windows": 128,
+  "Frames": 29315,
+  "Checks": {
+    "Checks": 224,
+    "Identical": 119,
+    "MaxAbsTensor": 0.0025634765625,
+    "MaxMaskProbability": 5.0067901611328125e-06,
+    "MaxCoordinatesPx": 0.0003000000000383807,
+    "MaxConfidence": 1.6660000000001673e-05
+  },
+  "Cases": [
+    {
+      "API": "Detect",
+      "Model": "pt/yolo26n-seg.pt",
+      "Backend": "Cpu",
+      "OutputChecks": {
+        "Checks": 8,
+        "Identical": 0,
+        "MaxAbsTensor": 0.0,
+        "MaxMaskProbability": 0.0,
+        "MaxCoordinatesPx": 0.0003000000000383807,
+        "MaxConfidence": 1.2900000000093392e-05
+      },
+      "baseline": {
+        "MedianMs": 36.9614,
+        "P95Ms": 47.7369,
+        "CpuMillisecondsPerFrame": 205.58371374865737,
+        "CpuPercent": 65.0309548719265,
+        "WorkingSetMiB": 205.349609375,
+        "PeakWorkingSetMiB": 205.349609375,
+        "AllocatedBytesPerFrame": 263632.7346938775,
+        "VulkanFrameBufferCapacityMiB": null,
+        "ModelLoadMs": 84.33744999999999,
+        "FirstInferenceMs": 290.0169,
+        "Frames": 208,
+        "Windows": 4,
+        "MedianMsPerWindow": [
+          40.5451,
+          37.5227,
+          34.9089,
+          36.4001
+        ]
+      },
+      "candidate": {
+        "MedianMs": 24.620575,
+        "P95Ms": 28.77735,
+        "CpuMillisecondsPerFrame": 145.84196159638554,
+        "CpuPercent": 72.52030081523827,
+        "WorkingSetMiB": 168.119140625,
+        "PeakWorkingSetMiB": 168.119140625,
+        "AllocatedBytesPerFrame": 214319.4160493827,
+        "VulkanFrameBufferCapacityMiB": null,
+        "ModelLoadMs": 87.6371,
+        "FirstInferenceMs": 233.98585,
+        "Frames": 321,
+        "Windows": 4,
+        "MedianMsPerWindow": [
+          26.2627,
+          23.9838,
+          24.92035,
+          24.3208
+        ]
+      }
+    },
+    {
+      "API": "Detect",
+      "Model": "pt/yolo26n-seg.pt",
+      "Backend": "Vulkan",
+      "OutputChecks": {
+        "Checks": 8,
+        "Identical": 8,
+        "MaxAbsTensor": 0.0,
+        "MaxMaskProbability": 0.0,
+        "MaxCoordinatesPx": 0.0,
+        "MaxConfidence": 0.0
+      },
+      "baseline": {
+        "MedianMs": 6.25135,
+        "P95Ms": 7.6142,
+        "CpuMillisecondsPerFrame": 3.300425375133976,
+        "CpuPercent": 6.330254395363971,
+        "WorkingSetMiB": 211.6796875,
+        "PeakWorkingSetMiB": 217.630859375,
+        "AllocatedBytesPerFrame": 18767.24205944632,
+        "VulkanFrameBufferCapacityMiB": 223.640625,
+        "ModelLoadMs": 226.2081,
+        "FirstInferenceMs": 317.59265,
+        "Frames": 1256,
+        "Windows": 4,
+        "MedianMsPerWindow": [
+          5.91385,
+          6.59465,
+          6.1891,
+          6.3136
+        ]
+      },
+      "candidate": {
+        "MedianMs": 4.306,
+        "P95Ms": 5.315049999999999,
+        "CpuMillisecondsPerFrame": 2.0872447694227168,
+        "CpuPercent": 5.9509098876264215,
+        "WorkingSetMiB": 196.48046875,
+        "PeakWorkingSetMiB": 196.48046875,
+        "AllocatedBytesPerFrame": 5088.493101480912,
+        "VulkanFrameBufferCapacityMiB": 168.7890625,
+        "ModelLoadMs": 229.65725,
+        "FirstInferenceMs": 290.0789,
+        "Frames": 1787,
+        "Windows": 4,
+        "MedianMsPerWindow": [
+          4.5641,
+          4.3787,
+          4.2333,
+          4.1996
+        ]
+      }
+    },
+    {
+      "API": "Predict",
+      "Model": "pt/yolov8n.pt",
+      "Backend": "Cpu",
+      "OutputChecks": {
+        "Checks": 8,
+        "Identical": 0,
+        "MaxAbsTensor": 0.0,
+        "MaxMaskProbability": 0.0,
+        "MaxCoordinatesPx": 0.00018000000000029104,
+        "MaxConfidence": 1.6100000000407455e-06
+      },
+      "baseline": {
+        "MedianMs": 25.5577,
+        "P95Ms": 30.91725,
+        "CpuMillisecondsPerFrame": 153.26206140350877,
+        "CpuPercent": 72.05158354172369,
+        "WorkingSetMiB": 221.751953125,
+        "PeakWorkingSetMiB": 223.21875,
+        "AllocatedBytesPerFrame": 151993.61455696204,
+        "VulkanFrameBufferCapacityMiB": null,
+        "ModelLoadMs": 72.6137,
+        "FirstInferenceMs": 239.57305,
+        "Frames": 310,
+        "Windows": 4,
+        "MedianMsPerWindow": [
+          24.257550000000002,
+          25.913,
+          26.1111,
+          25.2024
+        ]
+      },
+      "candidate": {
+        "MedianMs": 24.40235,
+        "P95Ms": 29.00815,
+        "CpuMillisecondsPerFrame": 145.3125,
+        "CpuPercent": 73.6003707103129,
+        "WorkingSetMiB": 217.44921875,
+        "PeakWorkingSetMiB": 218.91015625,
+        "AllocatedBytesPerFrame": 142879.1654320988,
+        "VulkanFrameBufferCapacityMiB": null,
+        "ModelLoadMs": 74.26875,
+        "FirstInferenceMs": 240.3312,
+        "Frames": 331,
+        "Windows": 4,
+        "MedianMsPerWindow": [
+          24.1471,
+          22.22925,
+          24.657600000000002,
+          25.01905
+        ]
+      }
+    },
+    {
+      "API": "Predict",
+      "Model": "pt/yolov8n.pt",
+      "Backend": "Vulkan",
+      "OutputChecks": {
+        "Checks": 8,
+        "Identical": 8,
+        "MaxAbsTensor": 0.0,
+        "MaxMaskProbability": 0.0,
+        "MaxCoordinatesPx": 0.0,
+        "MaxConfidence": 0.0
+      },
+      "baseline": {
+        "MedianMs": 4.686624999999999,
+        "P95Ms": 6.1194500000000005,
+        "CpuMillisecondsPerFrame": 3.649928071994915,
+        "CpuPercent": 8.930603567117103,
+        "WorkingSetMiB": 225.576171875,
+        "PeakWorkingSetMiB": 225.873046875,
+        "AllocatedBytesPerFrame": 16528.90012378308,
+        "VulkanFrameBufferCapacityMiB": 140.3046875,
+        "ModelLoadMs": 220.25029999999998,
+        "FirstInferenceMs": 284.6009,
+        "Frames": 1605,
+        "Windows": 4,
+        "MedianMsPerWindow": [
+          4.77215,
+          4.6011,
+          4.472,
+          5.3142
+        ]
+      },
+      "candidate": {
+        "MedianMs": 4.261675,
+        "P95Ms": 5.35445,
+        "CpuMillisecondsPerFrame": 1.9039201666578394,
+        "CpuPercent": 5.659908574661777,
+        "WorkingSetMiB": 225.373046875,
+        "PeakWorkingSetMiB": 225.498046875,
+        "AllocatedBytesPerFrame": 10416.470915636859,
+        "VulkanFrameBufferCapacityMiB": 140.3046875,
+        "ModelLoadMs": 218.6465,
+        "FirstInferenceMs": 256.1478,
+        "Frames": 1810,
+        "Windows": 4,
+        "MedianMsPerWindow": [
+          4.04295,
+          4.0422,
+          4.5458,
+          4.4803999999999995
+        ]
+      }
+    },
+    {
+      "API": "PredictRaw",
+      "Model": "pt/yolo26n-seg.pt",
+      "Backend": "Cpu",
+      "OutputChecks": {
+        "Checks": 16,
+        "Identical": 0,
+        "MaxAbsTensor": 0.0006103515625,
+        "MaxMaskProbability": 0.0,
+        "MaxCoordinatesPx": 0.0,
+        "MaxConfidence": 0.0
+      },
+      "baseline": {
+        "MedianMs": 36.1781,
+        "P95Ms": 39.8412,
+        "CpuMillisecondsPerFrame": 211.75566730523627,
+        "CpuPercent": 71.54242236990265,
+        "WorkingSetMiB": 436.44140625,
+        "PeakWorkingSetMiB": 436.44921875,
+        "AllocatedBytesPerFrame": 3569331.6212370005,
+        "VulkanFrameBufferCapacityMiB": null,
+        "ModelLoadMs": 86.1506,
+        "FirstInferenceMs": 270.51800000000003,
+        "Frames": 224,
+        "Windows": 4,
+        "MedianMsPerWindow": [
+          31.5757,
+          37.69615,
+          40.9659,
+          34.66005
+        ]
+      },
+      "candidate": {
+        "MedianMs": 31.858825,
+        "P95Ms": 37.57725,
+        "CpuMillisecondsPerFrame": 192.70833333333331,
+        "CpuPercent": 73.51866749141067,
+        "WorkingSetMiB": 410.37890625,
+        "PeakWorkingSetMiB": 410.37890625,
+        "AllocatedBytesPerFrame": 3564188.9696969697,
+        "VulkanFrameBufferCapacityMiB": null,
+        "ModelLoadMs": 82.82345,
+        "FirstInferenceMs": 249.13325,
+        "Frames": 243,
+        "Windows": 4,
+        "MedianMsPerWindow": [
+          30.26025,
+          29.9441,
+          33.4574,
+          36.7782
+        ]
+      }
+    },
+    {
+      "API": "PredictRaw",
+      "Model": "pt/yolo26n-seg.pt",
+      "Backend": "Vulkan",
+      "OutputChecks": {
+        "Checks": 16,
+        "Identical": 16,
+        "MaxAbsTensor": 0.0,
+        "MaxMaskProbability": 0.0,
+        "MaxCoordinatesPx": 0.0,
+        "MaxConfidence": 0.0
+      },
+      "baseline": {
+        "MedianMs": 5.666625,
+        "P95Ms": 6.75105,
+        "CpuMillisecondsPerFrame": 1.6034118669143957,
+        "CpuPercent": 3.416254489415862,
+        "WorkingSetMiB": 256.09765625,
+        "PeakWorkingSetMiB": 341.0546875,
+        "AllocatedBytesPerFrame": 3323029.994674287,
+        "VulkanFrameBufferCapacityMiB": 223.640625,
+        "ModelLoadMs": 220.6243,
+        "FirstInferenceMs": 279.00765,
+        "Frames": 1382,
+        "Windows": 4,
+        "MedianMsPerWindow": [
+          5.827500000000001,
+          5.53565,
+          5.6661,
+          5.6671499999999995
+        ]
+      },
+      "candidate": {
+        "MedianMs": 5.57725,
+        "P95Ms": 6.6494,
+        "CpuMillisecondsPerFrame": 1.2726913553119745,
+        "CpuPercent": 2.7340730021758124,
+        "WorkingSetMiB": 264.103515625,
+        "PeakWorkingSetMiB": 341.400390625,
+        "AllocatedBytesPerFrame": 3323065.5424217265,
+        "VulkanFrameBufferCapacityMiB": 223.640625,
+        "ModelLoadMs": 229.01805000000002,
+        "FirstInferenceMs": 287.71500000000003,
+        "Frames": 1406,
+        "Windows": 4,
+        "MedianMsPerWindow": [
+          5.5234000000000005,
+          5.3431999999999995,
+          5.6311,
+          5.7661
+        ]
+      }
+    },
+    {
+      "API": "Predict",
+      "Model": "pt/yolo26n-seg.pt",
+      "Backend": "Cpu",
+      "OutputChecks": {
+        "Checks": 40,
+        "Identical": 0,
+        "MaxAbsTensor": 0.0,
+        "MaxMaskProbability": 5.0067901611328125e-06,
+        "MaxCoordinatesPx": 0.00027000000000043656,
+        "MaxConfidence": 1.6660000000001673e-05
+      },
+      "baseline": {
+        "MedianMs": 34.4617,
+        "P95Ms": 42.8331,
+        "CpuMillisecondsPerFrame": 195.42724297573437,
+        "CpuPercent": 70.41581608814724,
+        "WorkingSetMiB": 425.27734375,
+        "PeakWorkingSetMiB": 428.306640625,
+        "AllocatedBytesPerFrame": 2739235.201970443,
+        "VulkanFrameBufferCapacityMiB": null,
+        "ModelLoadMs": 85.69765,
+        "FirstInferenceMs": 286.72865,
+        "Frames": 228,
+        "Windows": 4,
+        "MedianMsPerWindow": [
+          33.729150000000004,
+          35.16745,
+          36.053749999999994,
+          33.75595
+        ]
+      },
+      "candidate": {
+        "MedianMs": 33.009150000000005,
+        "P95Ms": 41.4923,
+        "CpuMillisecondsPerFrame": 194.27130768063145,
+        "CpuPercent": 68.82735022842408,
+        "WorkingSetMiB": 401.939453125,
+        "PeakWorkingSetMiB": 421.763671875,
+        "AllocatedBytesPerFrame": 2721214.7103825137,
+        "VulkanFrameBufferCapacityMiB": null,
+        "ModelLoadMs": 82.64744999999999,
+        "FirstInferenceMs": 288.8682,
+        "Frames": 234,
+        "Windows": 4,
+        "MedianMsPerWindow": [
+          37.085800000000006,
+          33.0452,
+          32.9731,
+          32.891
+        ]
+      }
+    },
+    {
+      "API": "Predict",
+      "Model": "pt/yolo26n-seg.pt",
+      "Backend": "Vulkan",
+      "OutputChecks": {
+        "Checks": 40,
+        "Identical": 40,
+        "MaxAbsTensor": 0.0,
+        "MaxMaskProbability": 0.0,
+        "MaxCoordinatesPx": 0.0,
+        "MaxConfidence": 0.0
+      },
+      "baseline": {
+        "MedianMs": 7.155925,
+        "P95Ms": 8.633500000000002,
+        "CpuMillisecondsPerFrame": 6.000483317110102,
+        "CpuPercent": 10.175573089505729,
+        "WorkingSetMiB": 355.669921875,
+        "PeakWorkingSetMiB": 383.333984375,
+        "AllocatedBytesPerFrame": 2493643.076321155,
+        "VulkanFrameBufferCapacityMiB": 223.640625,
+        "ModelLoadMs": 224.18725,
+        "FirstInferenceMs": 320.0852,
+        "Frames": 1083,
+        "Windows": 4,
+        "MedianMsPerWindow": [
+          7.14855,
+          7.1633,
+          7.0616,
+          7.33725
+        ]
+      },
+      "candidate": {
+        "MedianMs": 6.564075,
+        "P95Ms": 7.827500000000001,
+        "CpuMillisecondsPerFrame": 4.228547854785479,
+        "CpuPercent": 7.990276409159836,
+        "WorkingSetMiB": 266.439453125,
+        "PeakWorkingSetMiB": 348.9609375,
+        "AllocatedBytesPerFrame": 2481001.234459062,
+        "VulkanFrameBufferCapacityMiB": 223.640625,
+        "ModelLoadMs": 219.5627,
+        "FirstInferenceMs": 320.15184999999997,
+        "Frames": 1194,
+        "Windows": 4,
+        "MedianMsPerWindow": [
+          6.4947,
+          6.63345,
+          6.7382,
+          6.4482
+        ]
+      }
+    },
+    {
+      "API": "Detect",
+      "Model": "pt/yolo26n-pose.pt",
+      "Backend": "Cpu",
+      "OutputChecks": {
+        "Checks": 8,
+        "Identical": 0,
+        "MaxAbsTensor": 0.0,
+        "MaxMaskProbability": 0.0,
+        "MaxCoordinatesPx": 0.0001999999999497959,
+        "MaxConfidence": 9.900000000340192e-07
+      },
+      "baseline": {
+        "MedianMs": 28.409025,
+        "P95Ms": 35.38145,
+        "CpuMillisecondsPerFrame": 155.68246679119966,
+        "CpuPercent": 68.44444460118416,
+        "WorkingSetMiB": 202.240234375,
+        "PeakWorkingSetMiB": 202.4140625,
+        "AllocatedBytesPerFrame": 250834.01079286012,
+        "VulkanFrameBufferCapacityMiB": null,
+        "ModelLoadMs": 83.66775,
+        "FirstInferenceMs": 264.49415,
+        "Frames": 276,
+        "Windows": 4,
+        "MedianMsPerWindow": [
+          29.548949999999998,
+          27.2691,
+          29.95345,
+          26.6674
+        ]
+      },
+      "candidate": {
+        "MedianMs": 22.4703,
+        "P95Ms": 27.0184,
+        "CpuMillisecondsPerFrame": 123.01656968967362,
+        "CpuPercent": 66.83813055358895,
+        "WorkingSetMiB": 165.744140625,
+        "PeakWorkingSetMiB": 165.744140625,
+        "AllocatedBytesPerFrame": 212295.0658105939,
+        "VulkanFrameBufferCapacityMiB": null,
+        "ModelLoadMs": 85.48085,
+        "FirstInferenceMs": 222.41105,
+        "Frames": 349,
+        "Windows": 4,
+        "MedianMsPerWindow": [
+          22.399,
+          22.3008,
+          22.5416,
+          23.18905
+        ]
+      }
+    },
+    {
+      "API": "Detect",
+      "Model": "pt/yolo26n-pose.pt",
+      "Backend": "Vulkan",
+      "OutputChecks": {
+        "Checks": 8,
+        "Identical": 8,
+        "MaxAbsTensor": 0.0,
+        "MaxMaskProbability": 0.0,
+        "MaxCoordinatesPx": 0.0,
+        "MaxConfidence": 0.0
+      },
+      "baseline": {
+        "MedianMs": 5.1343499999999995,
+        "P95Ms": 6.49245,
+        "CpuMillisecondsPerFrame": 3.5153756118323045,
+        "CpuPercent": 8.24359232627501,
+        "WorkingSetMiB": 219.31640625,
+        "PeakWorkingSetMiB": 225.150390625,
+        "AllocatedBytesPerFrame": 19588.198169823365,
+        "VulkanFrameBufferCapacityMiB": 172.85400390625,
+        "ModelLoadMs": 230.70499999999998,
+        "FirstInferenceMs": 333.73725,
+        "Frames": 1499,
+        "Windows": 4,
+        "MedianMsPerWindow": [
+          5.0623,
+          5.4344,
+          4.9634,
+          5.2064
+        ]
+      },
+      "candidate": {
+        "MedianMs": 4.1030750000000005,
+        "P95Ms": 5.169700000000001,
+        "CpuMillisecondsPerFrame": 1.7285656724796725,
+        "CpuPercent": 5.073935982533303,
+        "WorkingSetMiB": 200.2109375,
+        "PeakWorkingSetMiB": 200.2109375,
+        "AllocatedBytesPerFrame": 4993.443002517462,
+        "VulkanFrameBufferCapacityMiB": 136.7890625,
+        "ModelLoadMs": 229.7582,
+        "FirstInferenceMs": 299.26964999999996,
+        "Frames": 1823,
+        "Windows": 4,
+        "MedianMsPerWindow": [
+          4.05935,
+          4.1468,
+          4.030799999999999,
+          4.8023
+        ]
+      }
+    },
+    {
+      "API": "PredictRaw",
+      "Model": "pt/yolov8n.pt",
+      "Backend": "Cpu",
+      "OutputChecks": {
+        "Checks": 8,
+        "Identical": 0,
+        "MaxAbsTensor": 0.0025634765625,
+        "MaxMaskProbability": 0.0,
+        "MaxCoordinatesPx": 0.0,
+        "MaxConfidence": 0.0
+      },
+      "baseline": {
+        "MedianMs": 27.29665,
+        "P95Ms": 31.4145,
+        "CpuMillisecondsPerFrame": 160.48857696467195,
+        "CpuPercent": 73.99198896579563,
+        "WorkingSetMiB": 387.3203125,
+        "PeakWorkingSetMiB": 387.3203125,
+        "AllocatedBytesPerFrame": 2959098.539334638,
+        "VulkanFrameBufferCapacityMiB": null,
+        "ModelLoadMs": 95.42099999999999,
+        "FirstInferenceMs": 222.7926,
+        "Frames": 293,
+        "Windows": 4,
+        "MedianMsPerWindow": [
+          29.500799999999998,
+          26.262349999999998,
+          27.785,
+          26.8083
+        ]
+      },
+      "candidate": {
+        "MedianMs": 24.36535,
+        "P95Ms": 27.749200000000002,
+        "CpuMillisecondsPerFrame": 154.01852196574833,
+        "CpuPercent": 77.17336058432767,
+        "WorkingSetMiB": 388.029296875,
+        "PeakWorkingSetMiB": 388.029296875,
+        "AllocatedBytesPerFrame": 2955200.172873563,
+        "VulkanFrameBufferCapacityMiB": null,
+        "ModelLoadMs": 81.14654999999999,
+        "FirstInferenceMs": 223.27585,
+        "Frames": 326,
+        "Windows": 4,
+        "MedianMsPerWindow": [
+          26.4291,
+          23.4936,
+          25.2371,
+          22.9282
+        ]
+      }
+    },
+    {
+      "API": "PredictRaw",
+      "Model": "pt/yolov8n.pt",
+      "Backend": "Vulkan",
+      "OutputChecks": {
+        "Checks": 8,
+        "Identical": 8,
+        "MaxAbsTensor": 0.0,
+        "MaxMaskProbability": 0.0,
+        "MaxCoordinatesPx": 0.0,
+        "MaxConfidence": 0.0
+      },
+      "baseline": {
+        "MedianMs": 4.0186,
+        "P95Ms": 5.421150000000001,
+        "CpuMillisecondsPerFrame": 1.3791450211195806,
+        "CpuPercent": 4.100379500101818,
+        "WorkingSetMiB": 323.4609375,
+        "PeakWorkingSetMiB": 353.337890625,
+        "AllocatedBytesPerFrame": 2822617.3738289084,
+        "VulkanFrameBufferCapacityMiB": 140.3046875,
+        "ModelLoadMs": 227.45594999999997,
+        "FirstInferenceMs": 248.29950000000002,
+        "Frames": 1921,
+        "Windows": 4,
+        "MedianMsPerWindow": [
+          4.0827,
+          4.0729,
+          3.9643,
+          3.8342
+        ]
+      },
+      "candidate": {
+        "MedianMs": 4.08295,
+        "P95Ms": 5.82485,
+        "CpuMillisecondsPerFrame": 1.5803506406317562,
+        "CpuPercent": 4.343281110112407,
+        "WorkingSetMiB": 305.4296875,
+        "PeakWorkingSetMiB": 358.041015625,
+        "AllocatedBytesPerFrame": 2822612.5475708502,
+        "VulkanFrameBufferCapacityMiB": 140.3046875,
+        "ModelLoadMs": 221.61355,
+        "FirstInferenceMs": 241.22424999999998,
+        "Frames": 1829,
+        "Windows": 4,
+        "MedianMsPerWindow": [
+          4.326549999999999,
+          3.943,
+          4.0974,
+          4.0685
+        ]
+      }
+    },
+    {
+      "API": "PredictRaw",
+      "Model": "onnx/yolo26n-seg.onnx",
+      "Backend": "Cpu",
+      "OutputChecks": {
+        "Checks": 16,
+        "Identical": 2,
+        "MaxAbsTensor": 0.000640869140625,
+        "MaxMaskProbability": 0.0,
+        "MaxCoordinatesPx": 0.0,
+        "MaxConfidence": 0.0
+      },
+      "baseline": {
+        "MedianMs": 34.29875,
+        "P95Ms": 41.4431,
+        "CpuMillisecondsPerFrame": 194.6359784283513,
+        "CpuPercent": 69.58186956493824,
+        "WorkingSetMiB": 375.388671875,
+        "PeakWorkingSetMiB": 375.388671875,
+        "AllocatedBytesPerFrame": 3667429.726964561,
+        "VulkanFrameBufferCapacityMiB": null,
+        "ModelLoadMs": 81.56784999999999,
+        "FirstInferenceMs": 256.3836,
+        "Frames": 230,
+        "Windows": 4,
+        "MedianMsPerWindow": [
+          36.0227,
+          33.6902,
+          34.9073,
+          31.826300000000003
+        ]
+      },
+      "candidate": {
+        "MedianMs": 32.7726,
+        "P95Ms": 40.930350000000004,
+        "CpuMillisecondsPerFrame": 189.62118838763575,
+        "CpuPercent": 67.23595295792683,
+        "WorkingSetMiB": 375.453125,
+        "PeakWorkingSetMiB": 375.453125,
+        "AllocatedBytesPerFrame": 3667638.663324979,
+        "VulkanFrameBufferCapacityMiB": null,
+        "ModelLoadMs": 80.3489,
+        "FirstInferenceMs": 253.50400000000002,
+        "Frames": 228,
+        "Windows": 4,
+        "MedianMsPerWindow": [
+          31.4768,
+          34.0684,
+          31.2606,
+          45.6706
+        ]
+      }
+    },
+    {
+      "API": "PredictRaw",
+      "Model": "onnx/yolo26n-seg.onnx",
+      "Backend": "Vulkan",
+      "OutputChecks": {
+        "Checks": 16,
+        "Identical": 16,
+        "MaxAbsTensor": 0.0,
+        "MaxMaskProbability": 0.0,
+        "MaxCoordinatesPx": 0.0,
+        "MaxConfidence": 0.0
+      },
+      "baseline": {
+        "MedianMs": 6.3689,
+        "P95Ms": 8.7723,
+        "CpuMillisecondsPerFrame": 1.5982309491151936,
+        "CpuPercent": 2.9772476738567883,
+        "WorkingSetMiB": 260.818359375,
+        "PeakWorkingSetMiB": 327.513671875,
+        "AllocatedBytesPerFrame": 3323112.698731155,
+        "VulkanFrameBufferCapacityMiB": 223.640625,
+        "ModelLoadMs": 229.44245,
+        "FirstInferenceMs": 305.3039,
+        "Frames": 1215,
+        "Windows": 4,
+        "MedianMsPerWindow": [
+          5.92605,
+          6.7547999999999995,
+          6.2068,
+          6.531
+        ]
+      },
+      "candidate": {
+        "MedianMs": 5.8462499999999995,
+        "P95Ms": 7.1168,
+        "CpuMillisecondsPerFrame": 1.351824747596261,
+        "CpuPercent": 2.8244105455115633,
+        "WorkingSetMiB": 247.8671875,
+        "PeakWorkingSetMiB": 327.8359375,
+        "AllocatedBytesPerFrame": 3323034.590767759,
+        "VulkanFrameBufferCapacityMiB": 223.640625,
+        "ModelLoadMs": 220.9038,
+        "FirstInferenceMs": 335.65279999999996,
+        "Frames": 1306,
+        "Windows": 4,
+        "MedianMsPerWindow": [
+          5.8206,
+          5.8719,
+          5.8141,
+          6.4685
+        ]
+      }
+    },
+    {
+      "API": "Predict",
+      "Model": "plate/plate.onnx",
+      "Backend": "Cpu",
+      "OutputChecks": {
+        "Checks": 8,
+        "Identical": 5,
+        "MaxAbsTensor": 0.0,
+        "MaxMaskProbability": 0.0,
+        "MaxCoordinatesPx": 4.0000000012696546e-05,
+        "MaxConfidence": 1.4999999997655777e-07
+      },
+      "baseline": {
+        "MedianMs": 27.410175000000002,
+        "P95Ms": 30.977600000000002,
+        "CpuMillisecondsPerFrame": 100.06421232876713,
+        "CpuPercent": 44.750967753031404,
+        "WorkingSetMiB": 153.560546875,
+        "PeakWorkingSetMiB": 153.630859375,
+        "AllocatedBytesPerFrame": 266643.0719178082,
+        "VulkanFrameBufferCapacityMiB": null,
+        "ModelLoadMs": 77.07605,
+        "FirstInferenceMs": 244.42444999999998,
+        "Frames": 282,
+        "Windows": 4,
+        "MedianMsPerWindow": [
+          27.63275,
+          27.1876,
+          29.0738,
+          26.9066
+        ]
+      },
+      "candidate": {
+        "MedianMs": 27.05185,
+        "P95Ms": 30.477449999999997,
+        "CpuMillisecondsPerFrame": 96.42551369863014,
+        "CpuPercent": 43.96690579287804,
+        "WorkingSetMiB": 153.349609375,
+        "PeakWorkingSetMiB": 153.41796875,
+        "AllocatedBytesPerFrame": 258726.7493520918,
+        "VulkanFrameBufferCapacityMiB": null,
+        "ModelLoadMs": 76.3687,
+        "FirstInferenceMs": 242.80270000000002,
+        "Frames": 293,
+        "Windows": 4,
+        "MedianMsPerWindow": [
+          27.2241,
+          27.4113,
+          26.68975,
+          26.8796
+        ]
+      }
+    },
+    {
+      "API": "Predict",
+      "Model": "plate/plate.onnx",
+      "Backend": "Vulkan",
+      "OutputChecks": {
+        "Checks": 8,
+        "Identical": 8,
+        "MaxAbsTensor": 0.0,
+        "MaxMaskProbability": 0.0,
+        "MaxCoordinatesPx": 0.0,
+        "MaxConfidence": 0.0
+      },
+      "baseline": {
+        "MedianMs": 4.06235,
+        "P95Ms": 5.5253499999999995,
+        "CpuMillisecondsPerFrame": 3.440745800764203,
+        "CpuPercent": 9.754694597225235,
+        "WorkingSetMiB": 187.798828125,
+        "PeakWorkingSetMiB": 187.814453125,
+        "AllocatedBytesPerFrame": 13914.270275997245,
+        "VulkanFrameBufferCapacityMiB": 138.546875,
+        "ModelLoadMs": 214.19355000000002,
+        "FirstInferenceMs": 301.44715,
+        "Frames": 1848,
+        "Windows": 4,
+        "MedianMsPerWindow": [
+          4.0661,
+          3.86055,
+          4.0586,
+          4.4988
+        ]
+      },
+      "candidate": {
+        "MedianMs": 3.872,
+        "P95Ms": 5.02395,
+        "CpuMillisecondsPerFrame": 1.461267567753651,
+        "CpuPercent": 4.387886602805436,
+        "WorkingSetMiB": 187.744140625,
+        "PeakWorkingSetMiB": 187.779296875,
+        "AllocatedBytesPerFrame": 5814.842569820085,
+        "VulkanFrameBufferCapacityMiB": 138.546875,
+        "ModelLoadMs": 217.5968,
+        "FirstInferenceMs": 294.40775,
+        "Frames": 1975,
+        "Windows": 4,
+        "MedianMsPerWindow": [
+          4.05865,
+          3.6804,
+          3.7965,
+          3.9475
+        ]
+      }
+    }
+  ],
+  "HeadProfile": {
+    "Model": "pt/yolov8n.pt",
+    "Device": "Vulkan",
+    "Warmup": 30,
+    "GpuTimestampsEnabled": true,
+    "Windows": [
+      {
+        "Variant": "baseline",
+        "Frames": 30,
+        "MedianGpuTimestampTicks": 100352.0,
+        "Ticks": [
+          102400,
+          102400,
+          102400,
+          101376,
+          102400,
+          101376,
+          102400,
+          101376,
+          101376,
+          101376,
+          101376,
+          102400,
+          106496,
+          98304,
+          99328,
+          99328,
+          99328,
+          96256,
+          99328,
+          100352,
+          100352,
+          99328,
+          98304,
+          99328,
+          98304,
+          99328,
+          100352,
+          100352,
+          98304,
+          99328
+        ]
+      },
+      {
+        "Variant": "candidate",
+        "Frames": 30,
+        "MedianGpuTimestampTicks": 84992.0,
+        "Ticks": [
+          83968,
+          84992,
+          84992,
+          86016,
+          83968,
+          84992,
+          84992,
+          83968,
+          83968,
+          83968,
+          84992,
+          84992,
+          84992,
+          83968,
+          83968,
+          84992,
+          84992,
+          83968,
+          84992,
+          84992,
+          81920,
+          82944,
+          84992,
+          84992,
+          86016,
+          83968,
+          83968,
+          81920,
+          83968,
+          84992
+        ]
+      },
+      {
+        "Variant": "candidate",
+        "Frames": 30,
+        "MedianGpuTimestampTicks": 84480.0,
+        "Ticks": [
+          84992,
+          84992,
+          84992,
+          84992,
+          82944,
+          82944,
+          82944,
+          84992,
+          83968,
+          84992,
+          83968,
+          84992,
+          83968,
+          84992,
+          84992,
+          83968,
+          83968,
+          84992,
+          84992,
+          84992,
+          84992,
+          84992,
+          83968,
+          83968,
+          83968,
+          82944,
+          84992,
+          83968,
+          82944,
+          83968
+        ]
+      },
+      {
+        "Variant": "baseline",
+        "Frames": 30,
+        "MedianGpuTimestampTicks": 99328.0,
+        "Ticks": [
+          98304,
+          99328,
+          100352,
+          100352,
+          99328,
+          100352,
+          98304,
+          99328,
+          100352,
+          99328,
+          97280,
+          99328,
+          99328,
+          99328,
+          99328,
+          98304,
+          98304,
+          98304,
+          98304,
+          99328,
+          100352,
+          99328,
+          99328,
+          99328,
+          100352,
+          99328,
+          99328,
+          98304,
+          100352,
+          98304
+        ]
+      }
+    ]
+  },
+  "Tests": {
+    "Inference": 146,
+    "Training": 19,
+    "Extra": "\u53e6\u884c\u5173\u95ed\u786c\u4ef6 SIMD \u540e\uff0cRGB24/BGR24 \u9884\u5904\u7406\u4e0e\u72ec\u7acb\u6807\u91cf\u53c2\u8003\u9010\u503c\u4e00\u81f4\u3002"
+  }
+}

@@ -1,6 +1,10 @@
 # 验证记录
 
-当前源码为 **0.11.6**。[文档导航与下载](docs/README.md) · [0.11.6 中英文发布说明](docs/releases/v0.11.6.md)
+当前源码为 **0.11.7**。 [文档导航与下载](docs/README.md) · [0.11.7 中英文发布说明](docs/releases/v0.11.7.md)
+
+## 0.11.7 CPU 与 Vulkan 推理
+
+与 NuGet 0.11.6 同机对照，16 组配置共测量 128 个独立窗口和 29,315 帧，224 项首末帧输出对照通过。146 项推理测试与 19 项训练测试通过，覆盖 PT 只取框与完整输出交替调用、Vulkan 重放、SIMD 图像预处理及 CPU 中间缓冲区所有权。 [完整报告](artifacts/inference-performance-2026-12-11.md) · [指标与输出校验汇总](artifacts/validation/inference-2026-12-11/summary.json)
 
 ## 0.11.6 CPU 与 Vulkan 推理
 

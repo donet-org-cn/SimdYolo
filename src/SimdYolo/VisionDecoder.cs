@@ -53,13 +53,10 @@ public static class VisionDecoder
         int extra = task == YoloTask.Segmentation ? outputs.Length == 2 && outputs[1].Rank == 4 ? outputs[1].Shape[1] : throw new ArgumentException("Segmentation requires [head, prototypes].") : task == YoloTask.Pose ? checked(options.KeypointCount * options.KeypointDimensions) : 0;
         int classes = options.ClassCount > 0 ? options.ClassCount : fields - 4 - extra;
         if (task != YoloTask.Detection && (endToEnd ? fields != 6 + extra : classes <= 0 || 4 + classes + extra != fields)) throw new ArgumentException("Class/keypoint/mask dimensions mismatch.");
-        Tensor detectionHead = head;
-        if (endToEnd && extra > 0)
-        {
-            detectionHead = new Tensor(head.Shape[0], count, 6);
-            for (int b = 0; b < head.Shape[0]; b++) for (int a = 0; a < count; a++) Array.Copy(head.Data, (b * count + a) * fields, detectionHead.Data, (b * count + a) * 6, 6);
-        }
-        var detections = DetectionDecoder.DecodeIndexed(detectionHead, transform, options with { OutputLayout = layout, ClassCount = endToEnd || task == YoloTask.Detection ? options.ClassCount : classes });
+        int detectionClasses = endToEnd || task == YoloTask.Detection ? options.ClassCount : classes;
+        var decode = layout == options.OutputLayout && detectionClasses == options.ClassCount
+            ? options : options with { OutputLayout = layout, ClassCount = detectionClasses };
+        var detections = DetectionDecoder.DecodeIndexed(head, transform, decode, extra);
         int extraOffset = endToEnd ? 6 : 4 + classes;
         // 统一通道优先与通道最后布局的字段读取，后续掩码/关键点计算复用同一锚点索引。
         float At(int a, int c) => head.Data[first ? c * count + a : a * fields + c];

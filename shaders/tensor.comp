@@ -70,6 +70,14 @@ void main() {
         C(outer*P(2)*P(3)+P(4)*P(3)+i%size)=A(i);
     } else if(operation==30) {
         uint spatial=P(1),width=P(2),bins=P(3),nc=P(4),batch=i/spatial,anchor=i%spatial;
+        uint outputSpatial=P(7)==0 ? spatial : P(7);
+        uint dst=batch*(nc+4)*outputSpatial+P(8)+anchor;
+        // Separate class tiles can run concurrently with DFL and box decoding.
+        if(gl_WorkGroupID.y>0) {
+            uint first=(gl_WorkGroupID.y-1)*P(9),end=min(nc,first+P(9));
+            for(uint j=first;j<end;j++) C(dst+(4+j)*outputSpatial)=sigmoid(B((batch*nc+j)*spatial+anchor));
+            return;
+        }
         float distances[4];
         for(uint side=0;side<4;side++) {
             uint base=(batch*4+side)*bins*spatial+anchor;
@@ -82,11 +90,9 @@ void main() {
         }
         float stride=uintBitsToFloat(P(5)),cx=float(anchor%width)+.5,cy=float(anchor/width)+.5;
         float x1=(cx-distances[0])*stride,y1=(cy-distances[1])*stride,x2=(cx+distances[2])*stride,y2=(cy+distances[3])*stride;
-        uint outputSpatial=P(7)==0 ? spatial : P(7);
-        uint dst=batch*(nc+4)*outputSpatial+P(8)+anchor;
         C(dst)=P(6)==1 ? x1 : (x1+x2)*.5; C(dst+outputSpatial)=P(6)==1 ? y1 : (y1+y2)*.5;
         C(dst+2*outputSpatial)=P(6)==1 ? x2 : x2-x1; C(dst+3*outputSpatial)=P(6)==1 ? y2 : y2-y1;
-        for(uint j=0;j<nc;j++) C(dst+(4+j)*outputSpatial)=sigmoid(B((batch*nc+j)*spatial+anchor));
+        if(P(9)==0) for(uint j=0;j<nc;j++) C(dst+(4+j)*outputSpatial)=sigmoid(B((batch*nc+j)*spatial+anchor));
     } else if(operation==31) {
         uint spatial=P(1),width=P(2),dim=P(3),axis=i/spatial%dim,anchor=i%spatial;
         float value=A(i),stride=uintBitsToFloat(P(4));
@@ -132,6 +138,10 @@ void main() {
             src+=coordinate*P(5+dimension);
         }
         C(i)=A(src);
+    } else if(operation==38) {
+        uint w=P(1),h=P(2),shift=P(3),row=i/w;
+        uint source=((row/h)*(h>>shift)+((row%h)>>shift))*(w>>shift)+((i%w)>>shift);
+        C(i)=A(i)+B(source);
     } else if(operation==33) {
         uint ic=P(1),ih=P(2),iw=P(3),oc=P(4),oh=P(5),ow=P(6),kh=P(7),kw=P(8),groups=P(15);
         uint spatial=oh*ow,co=i/spatial%oc,batch=i/(spatial*oc),cog=oc/groups,cig=ic/groups,group=co/cog,oy=i%spatial/ow,ox=i%ow;

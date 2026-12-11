@@ -16,6 +16,8 @@ internal sealed class CpuTensorPool
     private readonly HashSet<float[]> live = new(ReferenceEqualityComparer.Instance);
     /// <summary>图边界扫描后待归还的数组列表。</summary>
     private readonly List<float[]> release = [];
+    private readonly List<float[]> branchBuffers = [];
+    private int branchDepth;
     /// <summary>空闲缓存数组的总字节数，最多保留 256 MiB。</summary>
     private long retainedBytes;
     /// <summary>租用精确长度的数组并登记所有权，可选择清零；匹配的已归还数组优先复用。</summary>
@@ -32,7 +34,30 @@ internal sealed class CpuTensorPool
         }
         else buffer = clear ? new float[count] : GC.AllocateUninitializedArray<float>(count);
         // 新建 float[] 已由 CLR 清零；仅复用旧数组时才需要显式清零。
-        leased.Add(buffer); return buffer;
+        leased.Add(buffer);
+        if (branchDepth != 0) branchBuffers.Add(buffer);
+        return buffer;
+    }
+
+    // A PT branch returns one tensor. Only buffers rented inside that branch can expire here.
+    internal int BeginBranch()
+    {
+        branchDepth++;
+        return branchBuffers.Count;
+    }
+
+    internal void EndBranch(int start, Tensor? result)
+    {
+        float[]? output = result?.Data;
+        bool keep = false;
+        for (int i = start; i < branchBuffers.Count; i++)
+        {
+            var buffer = branchBuffers[i];
+            if (ReferenceEquals(buffer, output)) keep = true;
+            else if (leased.Remove(buffer)) Return(buffer);
+        }
+        branchBuffers.RemoveRange(start, branchBuffers.Count - start);
+        if (--branchDepth > 0 && keep) branchBuffers.Add(output!);
     }
     /// <summary>将公开输出永久移出租用集合，重复输出别名复制为独立数组，保护跨帧输出。</summary>
     /// <param name="tensors">需要返回或拼接的张量序列。</param>

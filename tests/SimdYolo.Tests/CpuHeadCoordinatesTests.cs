@@ -72,11 +72,11 @@ internal static class CpuHeadCoordinatesTests
         var joined = backend is null ? cpu.GetMethod("DecodeInto", BindingFlags.NonPublic | BindingFlags.Static)! :
             typeof(VulkanBackend).GetMethod("DecodeHeadLevels", BindingFlags.NonPublic | BindingFlags.Instance)!;
         var parallel = new ParallelOptions { MaxDegreeOfParallelism = 2 };
-        foreach (int bins in new[] { 1, 16 }) foreach (bool xyxy in new[] { false, true })
+        foreach (int classes in new[] { 5, 19 }) foreach (int bins in new[] { 1, 16 }) foreach (bool xyxy in new[] { false, true })
         {
             void Compare()
             {
-                const int batch = 2, classes = 5, height = 3;
+                const int batch = 2, height = 3;
                 var inputs = new (Tensor Boxes, Tensor Scores, float Stride)[2];
                 var outputs = new Tensor[inputs.Length];
                 int total = 0;

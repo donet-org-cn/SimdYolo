@@ -21,6 +21,8 @@ Windows 可选 `--windows-high-qos`，让两个版本的测试子进程都显式
 
 `--input` 配合 `--rgb-size WIDTH HEIGHT` 可测内存中的 RGB24 图像，从填边缩放开始计时，包含推理、回读和后处理。每个窗口保存首帧和末帧的检测框、关键点及掩码数据。Windows 上可通过 `--windows-affinity` 指定测试子进程的十六进制亲和性掩码。
 
+加上 `--boxes-only` 可单独测量公开的 `Detect` 接口。它接受同一份 RGB24 图像，保存首帧和末帧返回的检测框。窗口记录中的 `PredictionApi` 标明实际调用的 `Detect`、`Predict` 或 `PredictRaw`。
+
 报告记录每帧累计 CPU 时间、窗口末尾工作集和私有内存、进程峰值工作集及每帧托管分配。Vulkan 窗口还记录实现可识别的设备中间缓冲区容量。该容量统计包括帧分配区和 Winograd 中间结果工作区。
 
 独立输出核验需要原版 CPU PyTorch、Ultralytics 8.4.0、NumPy 和仓库内模型。这些只用于对照，不是主库依赖：

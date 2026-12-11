@@ -556,6 +556,25 @@ public sealed class TensorOps(IComputeBackend backend)
         }
         return y;
     }
+    // The YOLO26 prototype head adds features at 2x and 4x resolution.
+    internal static Tensor AddNearest(Tensor target, Tensor feature, int height, int width)
+    {
+        if (target.Shape is [var batch, var channels, var h, var w] && h == height && w == width &&
+            feature.Shape is [var n, var c, var fh, var fw] && n == batch && c == channels && fh > 0 && fw > 0)
+        {
+            int scale = width / fw;
+            if (scale is 2 or 4 && (long)fw * scale == width && (long)fh * scale == height)
+            {
+                var device = DeviceScope.For(target, feature);
+                if (device is VulkanBackend)
+                    return device.Compute(38, [target, feature], target.Shape,
+                        DeviceOps.Parameters((uint)target.Length, (uint)width, (uint)height, scale == 2 ? 1u : 2u), target.Length);
+                if (device is null) return CpuSpatial.AddNearest(target, feature, scale);
+            }
+        }
+        return Arithmetic(target, ResizeNearest(feature, height, width), 10);
+    }
+
     /// <summary>按给定长度沿指定轴拆分张量，保持各段在原张量中的顺序。</summary>
     /// <param name="x">输入张量；空间算子使用 NCHW 布局。</param>
     /// <param name="axis">操作轴，允许使用相对末尾的负轴索引。</param>
@@ -567,17 +586,28 @@ public sealed class TensorOps(IComputeBackend backend)
     {
         ValidateShape(x);
         axis = Tensor.Axis(axis, x.Rank); if (sizes.Sum() != x.Shape[axis]) throw new ArgumentException("Split sizes mismatch.");
-        int inner = Tensor.Count(x.Shape[(axis + 1)..]), outer = Tensor.Count(x.Shape[..axis]), start = 0;
-        var outputs = new List<Tensor>();
-        foreach (int size in sizes)
+        var outputs = new Tensor[sizes.Length];
+        int start = 0;
+        for (int i = 0; i < sizes.Length; i++)
         {
-            var shape = (int[])x.Shape.Clone(); shape[axis] = size;
-            if (DeviceScope.For(x) is { } owner) { outputs.Add(owner.DeviceSlice(x, shape, axis, start)); start += size; continue; }
-            var y = Tensor.Temporary(shape);
-            for (int o = 0; o < outer; o++) Array.Copy(x.Data, (o * x.Shape[axis] + start) * inner, y.Data, o * size * inner, size * inner);
-            outputs.Add(y); start += size;
+            outputs[i] = SliceAxis(x, axis, start, sizes[i]);
+            start += sizes[i];
         }
-        return outputs.ToArray();
+        return outputs;
+    }
+
+    internal static Tensor SliceAxis(Tensor x, int axis, int start, int size)
+    {
+        var shape = (int[])x.Shape.Clone();
+        shape[axis] = size;
+        if (DeviceScope.For(x) is { } owner) return owner.DeviceSlice(x, shape, axis, start);
+        var output = Tensor.TemporaryUninitialized(shape);
+        int inner = Tensor.Count(shape[(axis + 1)..]), outer = Tensor.Count(shape[..axis]);
+        var source = x.Data;
+        var target = output.Data;
+        for (int o = 0; o < outer; o++)
+            Array.Copy(source, (o * x.Shape[axis] + start) * inner, target, o * size * inner, size * inner);
+        return output;
     }
     /// <summary>按轴排列转置张量；默认反转全部轴，最后两个轴交换可走 CPU SIMD 快路径。</summary>
     /// <param name="x">输入张量；空间算子使用 NCHW 布局。</param>

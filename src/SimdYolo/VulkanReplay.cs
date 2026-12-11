@@ -5,6 +5,7 @@ public sealed unsafe partial class VulkanBackend
 {
     private readonly bool replayEnabled = Environment.GetEnvironmentVariable("SIMDYOLO_VULKAN_REPLAY") != "0";
     private bool replayCandidate, replayUploadReading, replayCommandRetained;
+    private bool replayBoxesOnly;
     private Tensor? replayCaptureInput;
     private GpuBuffer? replayInputHost;
     private ulong replayInputHostOffset;
@@ -21,15 +22,18 @@ public sealed unsafe partial class VulkanBackend
     /// <param name="InputHost">命令引用的主机可见上传缓冲区；所有权保留在后端。</param>
     /// <param name="InputOffset">输入在上传缓冲区中的字节偏移。</param>
     /// <param name="Outputs">输出的形状、下载位置和别名说明。</param>
-    private sealed record ReplayPlan(int[] InputShape, int InputLength, GpuBuffer InputHost, ulong InputOffset, ReplayOutput[] Outputs);
+    /// <param name="BoxesOnly">是否只录制了检测框分支。</param>
+    private sealed record ReplayPlan(int[] InputShape, int InputLength, GpuBuffer InputHost, ulong InputOffset, ReplayOutput[] Outputs, bool BoxesOnly);
     /// <summary>取得无需重新录制计算图而完成提交的推理帧数。</summary>
     /// <value>成功重放后递增的累计计数。</value>
     public long ReplayedFrames { get; private set; }
 
     /// <summary>为只依赖固定形状和单个主机输入的帧启动重放候选捕获。</summary>
     /// <param name="input">由主机数组支持的可变输入，形状须与录制命令匹配。</param>
-    internal void BeginReplayCapture(Tensor input)
+    /// <param name="boxesOnly">本次是否只执行检测框分支。</param>
+    internal void BeginReplayCapture(Tensor input, bool boxesOnly)
     {
+        replayBoxesOnly = boxesOnly;
         replayCandidate = replayEnabled && !gpuProfile && input.Storage is null && input.Length > 0 && !input.IsConstant;
         replayCaptureInput = input;
         replayInputHost = null;
@@ -73,7 +77,7 @@ public sealed unsafe partial class VulkanBackend
             if (!aliases.TryGetValue(outputs[i], out int alias)) { alias = i; aliases.Add(outputs[i], i); }
             descriptions[i] = new((int[])outputs[i].Shape.Clone(), outputs[i].Length, pending[i].Offset, alias);
         }
-        replayPlan = new((int[])replayCaptureInput!.Shape.Clone(), replayCaptureInput.Length, replayInputHost!, replayInputHostOffset, descriptions);
+        replayPlan = new((int[])replayCaptureInput!.Shape.Clone(), replayCaptureInput.Length, replayInputHost!, replayInputHostOffset, descriptions, replayBoxesOnly);
     }
 
     /// <summary>清除本帧捕获状态，不销毁已经建立且仍有效的重放计划。</summary>
@@ -92,17 +96,18 @@ public sealed unsafe partial class VulkanBackend
     /// <param name="input">由主机数组支持的可变输入，形状须与录制命令匹配。</param>
     /// <param name="outputs">成功重放时返回的主机结果数组；条件不匹配时为空数组。</param>
     /// <param name="outputPool">同步解码返回前归还的主机数组池。</param>
+    /// <param name="boxesOnly">当前请求需要的检测头模式。</param>
     /// <returns>成功提交重放并生成输出时为 true；条件不匹配时为 false。</returns>
     /// <exception cref="ObjectDisposedException">后端已经释放。</exception>
     /// <exception cref="InvalidOperationException">重放栅栏重置、命令提交或等待失败；失败会同时清除重放计划。</exception>
     /// <remarks>每次推理的公开输出使用独立主机数组；后续帧复用上传/下载区不会改写已返回的数据。</remarks>
-    internal bool TryReplay(Tensor input, out Tensor[] outputs, CpuTensorPool? outputPool)
+    internal bool TryReplay(Tensor input, out Tensor[] outputs, CpuTensorPool? outputPool, bool boxesOnly)
     {
         lock (gate)
         {
             ObjectDisposedException.ThrowIf(disposed, this);
             outputs = [];
-            if (replayPlan is not { } plan || frameActive || input.Storage is not null || input.IsConstant || input.Length != plan.InputLength || !input.Shape.AsSpan().SequenceEqual(plan.InputShape)) return false;
+            if (replayPlan is not { } plan || plan.BoxesOnly != boxesOnly || frameActive || input.Storage is not null || input.IsConstant || input.Length != plan.InputLength || !input.Shape.AsSpan().SequenceEqual(plan.InputShape)) return false;
             try
             {
                 fixed (float* source = input.Data)

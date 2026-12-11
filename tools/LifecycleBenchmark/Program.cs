@@ -19,10 +19,11 @@ internal static class Program
         {
             if (args.Length == 1 && args[0] is "--help" or "-h")
             {
-                Console.WriteLine("LifecycleBenchmark MODEL INPUT cpu|vulkan|metal OUTPUT_PREFIX [warmup=30] [duration=3] [size=640] [threads=12] [minFrames=40] [rgbWidth rgbHeight]");
+                Console.WriteLine("LifecycleBenchmark MODEL INPUT cpu|vulkan|metal OUTPUT_PREFIX [warmup=30] [duration=3] [size=640] [threads=12] [minFrames=40] [rgbWidth rgbHeight [--boxes-only]]");
                 return 0;
             }
-            if (args.Length is < 4 or 10 or > 11) throw new ArgumentException("Use --help for lifecycle worker arguments.");
+            bool boxesOnly = args.Length == 12 && args[11] == "--boxes-only";
+            if (args.Length is < 4 or 10 or > 12 || args.Length == 12 && !boxesOnly) throw new ArgumentException("Use --help for lifecycle worker arguments.");
             string model = Path.GetFullPath(args[0]), inputPath = Path.GetFullPath(args[1]), prefix = Path.GetFullPath(args[3]);
             var requested = Enum.Parse<ComputeDevice>(args[2], ignoreCase: true);
             if (requested is not (ComputeDevice.Cpu or ComputeDevice.Vulkan or ComputeDevice.Metal)) throw new ArgumentException("Choose an explicit backend; fallback would invalidate the comparison.");
@@ -44,7 +45,7 @@ internal static class Program
             byte[] inputBytes = File.ReadAllBytes(inputPath);
             int imageWidth = 0, imageHeight = 0;
             Tensor? tensorInput = null;
-            if (args.Length == 11)
+            if (args.Length >= 11)
             {
                 imageWidth = int.Parse(args[9], CultureInfo.InvariantCulture);
                 imageHeight = int.Parse(args[10], CultureInfo.InvariantCulture);
@@ -65,7 +66,12 @@ internal static class Program
             double loadMs = Stopwatch.GetElapsedTime(loadStart).TotalMilliseconds;
             long loadAllocated = GC.GetTotalAllocatedBytes(precise: true) - loadAllocatedStart;
             long firstAllocatedStart = GC.GetTotalAllocatedBytes(precise: true), firstStart = Stopwatch.GetTimestamp();
-            object Predict() => tensorInput is null ? detector.Predict(inputBytes, imageWidth, imageHeight) : detector.PredictRaw(tensorInput);
+            object Predict()
+            {
+                if (tensorInput is not null) return detector.PredictRaw(tensorInput);
+                if (boxesOnly) return detector.Detect(inputBytes, imageWidth, imageHeight);
+                return detector.Predict(inputBytes, imageWidth, imageHeight);
+            }
             object first = Predict();
             double firstMs = Stopwatch.GetElapsedTime(firstStart).TotalMilliseconds;
             double readyMs = Stopwatch.GetElapsedTime(managedEntry).TotalMilliseconds;
@@ -107,6 +113,7 @@ internal static class Program
                 Version = typeof(YoloDetector).Assembly.GetName().Version!.ToString(3), Model = Path.GetFileName(model), ModelPath = model,
                 RequestedBackend = requested.ToString(), Backend = detector.BackendName, detector.FallbackReason,
                 InputMode = tensorInput is null ? "RGB24" : "FP32", ImageWidth = imageWidth, ImageHeight = imageHeight, Affinity = affinity,
+                PredictionApi = tensorInput is not null ? "PredictRaw" : boxesOnly ? "Detect" : "Predict",
                 Size = size, CpuThreads = threads, LogicalProcessors = Environment.ProcessorCount, WindowsHighQos = highQos,
                 WarmupFrames = warmup, MinimumFrames = minFrames, DurationSeconds = duration,
                 ModelLoadMs = loadMs, FirstInferenceMs = firstMs, ReadyToFirstOutputMs = readyMs,
@@ -171,7 +178,9 @@ internal static class Program
     private static object[] SaveResults(object result, string prefix)
     {
         if (result is Tensor[] tensors) return SaveOutputs(tensors, prefix);
-        var instances = (IReadOnlyList<YoloInstance>)result;
+        var instances = result is IReadOnlyList<Detection> boxes
+            ? boxes.Select(box => new YoloInstance(box, null, [])).ToArray()
+            : (IReadOnlyList<YoloInstance>)result;
         var data = JsonSerializer.SerializeToUtf8Bytes(instances.Select(instance => new
         {
             instance.Box, instance.Keypoints,

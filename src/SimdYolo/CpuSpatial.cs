@@ -66,6 +66,36 @@ internal static class CpuSpatial
             for (; j < length; j++) dst[target + j * 2] = dst[target + j * 2 + 1] = src[source + j];
         }
     }
+
+    internal static Tensor AddNearest(Tensor target, Tensor feature, int scale)
+    {
+        int width = target.Shape[3], height = target.Shape[2], smallWidth = feature.Shape[3], smallHeight = feature.Shape[2];
+        var output = Tensor.TemporaryUninitialized(target.Shape);
+        var a = target.Data;
+        var b = feature.Data;
+        var result = output.Data;
+        void Channel(int channel)
+        {
+            for (int y = 0; y < height; y++)
+            {
+                int row = (channel * height + y) * width;
+                int smallRow = (channel * smallHeight + y / scale) * smallWidth;
+                int x = 0;
+                for (; x <= width - 4; x += 4)
+                {
+                    int j = smallRow + x / scale;
+                    float left = b[j], right = scale == 2 ? b[j + 1] : left;
+                    var nearest = Vector128.Create(left, left, right, right);
+                    (Vector128.LoadUnsafe(ref a[row + x]) + nearest).StoreUnsafe(ref result[row + x]);
+                }
+                for (; x < width; x++) result[row + x] = a[row + x] + b[smallRow + x / scale];
+            }
+        }
+        int channels = target.Shape[0] * target.Shape[1];
+        if (output.Length >= 32768 && channels > 1) CpuScheduling.For(0, channels, CpuScheduling.Options, Channel);
+        else for (int channel = 0; channel < channels; channel++) Channel(channel);
+        return output;
+    }
     /// <summary>为每个批次和通道计算独立卷积，优先尝试小平面填充或专用 SIMD 路径。</summary>
     /// <param name="x">输入张量；空间算子使用 NCHW 布局。</param>
     /// <param name="w">卷积权重，布局为 [输出通道,每组输入通道,核高,核宽]。</param>

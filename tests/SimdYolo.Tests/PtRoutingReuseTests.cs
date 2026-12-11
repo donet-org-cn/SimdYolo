@@ -7,6 +7,29 @@ internal static class PtRoutingReuseTests
     /// <param name="test">执行命名断言的测试回调。</param>
     internal static void Run(Action<string, Action> test)
     {
+        test("Nested PT branches retain reshaped outputs and release failed branch temporaries", () =>
+        {
+            var type = typeof(Tensor).Assembly.GetType("SimdYolo.CpuTensorPool")!;
+            var pool = Activator.CreateInstance(type, nonPublic: true)!;
+            var flags = System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic;
+            int Begin() => (int)type.GetMethod("BeginBranch", flags)!.Invoke(pool, null)!;
+            void End(int start, Tensor? output) => type.GetMethod("EndBranch", flags)!.Invoke(pool, [start, output]);
+            float[] Rent(int size) => (float[])type.GetMethod("Rent")!.Invoke(pool, [size, false])!;
+            int outer = Begin();
+            var incoming = new Tensor(Rent(4), 4);
+            int inner = Begin();
+            var scratch = Rent(7);
+            var result = new Tensor(Rent(6), 2, 3);
+            End(inner, result.Reshape(3, 2));
+            if (!ReferenceEquals(Rent(7), scratch) || ReferenceEquals(Rent(6), result.Data) || ReferenceEquals(Rent(4), incoming.Data))
+                throw new Exception("A nested branch lost its output, input, or reusable scratch.");
+            int failed = Begin();
+            var discarded = Rent(11);
+            End(failed, null);
+            if (!ReferenceEquals(Rent(11), discarded)) throw new Exception("Failed branch retained its scratch.");
+            End(outer, result);
+            if (ReferenceEquals(Rent(6), result.Data)) throw new Exception("Outer branch released the returned view.");
+        });
         test("PT routing reuse: callback exceptions, rejected reentry and detached outputs recover", () =>
         {
             string path = "models/pt/yolov8n.pt"; if (!File.Exists(path)) { Console.WriteLine("SKIP optional PT routing model."); return; }
