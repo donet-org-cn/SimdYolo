@@ -37,7 +37,9 @@ internal static class Yolo26Tests
             if (instances.Count != 2 || instances[0].Mask!.Probabilities.Max() < .9f || instances[1].Mask!.Probabilities.Max() > .1f) throw new Exception("Mask coefficients were not attached to selected rows.");
         });
         test("YOLO26 CPU TopK preserves extra channels, batches, classes and equal-score anchors", () => CheckTopK(null));
+        test("YOLO26 CPU attention matches unfused nodes across batches, tile tails and public outputs", CheckAttention);
         if (!vulkan) return;
+        test("YOLO26 Vulkan row Softmax covers offset views, workgroup tails and strided fallback", CheckSoftmax);
         test("YOLO26 Vulkan TopK keeps extra channels on device with offset views and batches", () => GpuTopKTests.WithGpu(backend => GpuTopKTests.WithFrame(backend, () => CheckTopK(backend))));
         test("YOLO26 Vulkan single-bin regression passes raw distances and pose uses new anchors", () => GpuTopKTests.WithGpu(backend => GpuTopKTests.WithFrame(backend, () =>
         {
@@ -50,6 +52,81 @@ internal static class Yolo26Tests
             var points = (Tensor)type.GetMethod("DecodePose")!.Invoke(null, [raw, 1, 3, 8f, true])!;
             Near(points.Data[0], 12); Near(points.Data[1], 20); Near(points.Data[2], .5f);
         })));
+    }
+
+    private static void CheckAttention()
+    {
+        foreach (bool shared in new[] { false, true })
+        {
+            OnnxFixtures.Node[] nodes =
+            [
+                new("Transpose", ["images"], ["q"], [OnnxFixtures.Integers("perm", 0, 1, 3, 2)]),
+                new("MatMul", ["q", "images"], ["scores"]),
+                new("Mul", ["scores", "factor"], ["scaled"]),
+                new("Softmax", ["scaled"], ["prob"], [OnnxFixtures.Integer("axis", -1)]),
+                new("Transpose", ["prob"], ["weights"], [OnnxFixtures.Integers("perm", 0, 1, 3, 2)]),
+                new("MatMul", ["images", "weights"], ["result"])
+            ];
+            var outputs = new List<(string, int[], int)> { ("result", [-1, 3, -1, -1], 1) };
+            if (shared) outputs.Add(("prob", [-1, 3, -1, -1], 1));
+            string path = OnnxFixtures.Write($"attention-{shared}", [-1, 3, -1, -1], nodes, [new("factor", [.17677669f], [])], outputs.ToArray());
+            var options = new DetectorOptions { Device = ComputeDevice.Cpu, CpuThreads = 3 };
+            using var expected = new YoloDetector(path, options with { LayerCompleted = _ => { } });
+            using var actual = new YoloDetector(path, options);
+            bool supported = System.Runtime.Intrinsics.X86.Avx.IsSupported && System.Runtime.Intrinsics.X86.Fma.IsSupported;
+            if (Fused(expected) || Fused(actual) != (!shared && supported)) throw new Exception("Incorrect ONNX attention fusion guard.");
+            Tensor? held = null; float[]? copy = null;
+            foreach (var (batch, depth, n) in new[] { (2, 7, 64), (1, 17, 79), (1, 32, 400), (2, 19, 64) })
+            {
+                var input = new Tensor(Enumerable.Range(0, batch * 3 * depth * n).Select(i => MathF.Sin(i * .23f + n)).ToArray(), batch, 3, depth, n);
+                var reference = expected.PredictRaw(input);
+                var output = actual.PredictRaw(input);
+                if (output.Length != outputs.Count || held is not null && !held.Data.AsSpan().SequenceEqual(copy)) throw new Exception("Attention lost a public result.");
+                for (int i = 0; i < output.Length; i++)
+                    if (!output[i].Shape.SequenceEqual(reference[i].Shape) || !output[i].Data.AsSpan().SequenceEqual(reference[i].Data))
+                        throw new Exception($"Attention output differs for {batch}x{depth}x{n}.");
+                held = output[0]; copy = held.Data.ToArray();
+            }
+        }
+
+        static bool Fused(YoloDetector detector)
+        {
+            const BindingFlags flags = BindingFlags.NonPublic | BindingFlags.Instance;
+            object model = typeof(YoloDetector).GetField("model", flags)!.GetValue(detector)!;
+            object nodes = model.GetType().GetField("attentionNodes", flags)!.GetValue(model)!;
+            return ((System.Collections.IEnumerable)nodes).Cast<object>().Any();
+        }
+    }
+
+    private static void CheckSoftmax()
+    {
+        GpuTopKTests.WithGpu(backend =>
+        {
+            foreach (var (size, inner) in new[] { (63, 1), (64, 1), (129, 1), (400, 1), (1024, 1), (1025, 1), (400, 3) })
+            {
+                const int rows = 7;
+                var data = Enumerable.Range(0, rows * size * inner).Select(i => 1000f + 35 * MathF.Cos(i * .02f)).ToArray();
+                GpuTopKTests.WithFrame(backend, () =>
+                {
+                    var input = GpuTopKTests.DeviceTensor(backend, data, [rows, size, inner], 7);
+                    var output = TensorOps.Softmax(input, 1).Data;
+                    for (int row = 0; row < rows; row++)
+                        for (int j = 0; j < inner; j++)
+                        {
+                            int offset = row * size * inner + j;
+                            double sum = 0;
+                            for (int i = 0; i < size; i++) sum += Math.Exp(data[offset + i * inner] - 1035.0);
+                            for (int i = 0; i < size; i++)
+                            {
+                                int pos = offset + i * inner;
+                                float value = (float)(Math.Exp(data[pos] - 1035.0) / sum);
+                                if (!float.IsFinite(output[pos]) || Math.Abs(output[pos] - value) > 2e-6f)
+                                    throw new Exception($"Softmax mismatch at {size}x{inner}, element {pos}.");
+                            }
+                        }
+                });
+            }
+        });
     }
 
     /// <summary>以独立候选排序检查 CPU 或 GPU 的框与附加字段收集。</summary>

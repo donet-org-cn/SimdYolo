@@ -32,13 +32,18 @@ public static class VisionDecoder
     /// <exception cref="OverflowException">关键点字段数或裁剪掩码面积超出 Int32 范围。</exception>
     /// <exception cref="AggregateException">并行掩码解码中的工作线程发生异常。</exception>
     public static IReadOnlyList<YoloInstance> Decode(Tensor[] outputs, Letterbox transform, DetectorOptions options, bool decodeMasks = true)
+        => DecodeImage(outputs, transform, options, decodeMasks, reduced: false);
+
+    // 紧凑头仍使用中心点和宽高，必须走正常 NMS，不能当成端到端输出解码。
+    internal static IReadOnlyList<YoloInstance> DecodeImage(Tensor[] outputs, Letterbox transform, DetectorOptions options,
+                                                            bool decodeMasks, bool reduced)
     {
         if (outputs.Length == 0) throw new ArgumentException("Model outputs missing.");
         YoloTask task = options.Task;
         if (task == YoloTask.Auto) task = outputs.Length == 2 && outputs[1].Rank == 4 ? YoloTask.Segmentation : YoloTask.Detection;
         Tensor head = outputs[0];
         if (head.Rank != 3) throw new NotSupportedException("YOLO head must be rank 3.");
-        var layout = options.OutputLayout;
+        var layout = reduced ? OutputLayout.ChannelsFirst : options.OutputLayout;
         if (layout == OutputLayout.Auto && task != YoloTask.Detection)
         {
             int expected = options.ClassCount > 0 ? 4 + options.ClassCount + (task == YoloTask.Pose ? options.KeypointCount * options.KeypointDimensions : outputs.Length == 2 ? outputs[1].Shape[1] : 0) : 0;
@@ -52,12 +57,12 @@ public static class VisionDecoder
         bool endToEnd = layout == OutputLayout.EndToEnd;
         int extra = task == YoloTask.Segmentation ? outputs.Length == 2 && outputs[1].Rank == 4 ? outputs[1].Shape[1] : throw new ArgumentException("Segmentation requires [head, prototypes].") : task == YoloTask.Pose ? checked(options.KeypointCount * options.KeypointDimensions) : 0;
         int classes = options.ClassCount > 0 ? options.ClassCount : fields - 4 - extra;
-        if (task != YoloTask.Detection && (endToEnd ? fields != 6 + extra : classes <= 0 || 4 + classes + extra != fields)) throw new ArgumentException("Class/keypoint/mask dimensions mismatch.");
+        if (task != YoloTask.Detection && (endToEnd || reduced ? fields != 6 + extra : classes <= 0 || 4 + classes + extra != fields)) throw new ArgumentException("Class/keypoint/mask dimensions mismatch.");
         int detectionClasses = endToEnd || task == YoloTask.Detection ? options.ClassCount : classes;
         var decode = layout == options.OutputLayout && detectionClasses == options.ClassCount
             ? options : options with { OutputLayout = layout, ClassCount = detectionClasses };
-        var detections = DetectionDecoder.DecodeIndexed(head, transform, decode, extra);
-        int extraOffset = endToEnd ? 6 : 4 + classes;
+        var detections = DetectionDecoder.DecodeIndexed(head, transform, decode, extra, reduced);
+        int extraOffset = endToEnd || reduced ? 6 : 4 + classes;
         // 统一通道优先与通道最后布局的字段读取，后续掩码/关键点计算复用同一锚点索引。
         float At(int a, int c) => head.Data[first ? c * count + a : a * fields + c];
         var maskDecoder = task == YoloTask.Segmentation && decodeMasks && detections.Count > 0 ? new CpuMaskDecoder(outputs[1], transform) : null;

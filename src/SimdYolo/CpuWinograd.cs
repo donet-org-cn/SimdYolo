@@ -10,8 +10,30 @@ namespace SimdYolo;
 internal static class CpuWinograd
 {
     /// <summary>按常量权重张量保存的弱引用 Winograd 变换缓存。</summary>
-    private static readonly ConditionalWeakTable<Tensor, float[][]> Weights = new();
+    private static readonly CpuWinogradWeights.Cache Weights = new(16, TransformWeights);
     // F(2×2,3×3) 每个输出块只需 16 个通道乘积，直接卷积需要 36 个。
+    private static void TransformWeights(Tensor weight, CpuWinogradWeights weights)
+    {
+        int ic = weights.Depth, oc = weights.Rows;
+        var result = weights.Values;
+        Span<float> temp = stackalloc float[12];
+        for (int co = 0; co < oc; co++) for (int ci = 0; ci < ic; ci++)
+        {
+            int offset = (co * ic + ci) * 9;
+            for (int c = 0; c < 3; c++)
+            {
+                float a = weight.Data[offset + c], b = weight.Data[offset + 3 + c], d = weight.Data[offset + 6 + c];
+                temp[c] = a; temp[3 + c] = (a + b + d) * .5f; temp[6 + c] = (a - b + d) * .5f; temp[9 + c] = d;
+            }
+            for (int r = 0; r < 4; r++)
+            {
+                float a = temp[r * 3], b = temp[r * 3 + 1], c = temp[r * 3 + 2]; int index = weights.Index(co, ci);
+                result[r * 4][index] = a; result[r * 4 + 1][index] = (a + b + c) * .5f;
+                result[r * 4 + 2][index] = (a - b + c) * .5f; result[r * 4 + 3][index] = c;
+            }
+        }
+    }
+
     /// <summary>以 F(2,3) 变换权重和输入，缓存只读权重，经变换域通道乘法与逆变换生成 3×3 卷积结果。</summary>
     /// <param name="backend">提供并行线程预算和 CPU 执行器的后端。</param>
     /// <param name="x">输入张量；空间算子使用 NCHW 布局。</param>
@@ -23,35 +45,11 @@ internal static class CpuWinograd
     {
         int batch = x.Shape[0], ic = x.Shape[1], h = x.Shape[2], width = x.Shape[3], oc = w.Shape[0];
         int th = (h + 1) / 2, tw = (width + 1) / 2, tiles = th * tw;
-        // 用 F(2,3) 权重矩阵变换每个输入/输出通道的 3×3 核，生成 16 个坐标矩阵。
-        // 参数 weight：当前深度卷积或 Winograd 变换使用的权重张量。
-        // 返回值：按变换坐标排列的权重或输入数组。
-        float[][] Pack(Tensor weight)
-        {
-            var result = Enumerable.Range(0, 16).Select(_ => new float[oc * ic]).ToArray();
-            Span<float> temp = stackalloc float[12];
-            for (int co = 0; co < oc; co++) for (int ci = 0; ci < ic; ci++)
-            {
-                int offset = (co * ic + ci) * 9;
-                for (int c = 0; c < 3; c++)
-                {
-                    float a = weight.Data[offset + c], b = weight.Data[offset + 3 + c], d = weight.Data[offset + 6 + c];
-                    temp[c] = a; temp[3 + c] = (a + b + d) * .5f; temp[6 + c] = (a - b + d) * .5f; temp[9 + c] = d;
-                }
-                for (int r = 0; r < 4; r++)
-                {
-                    float a = temp[r * 3], b = temp[r * 3 + 1], c = temp[r * 3 + 2]; int index = co * ic + ci;
-                    result[r * 4][index] = a; result[r * 4 + 1][index] = (a + b + c) * .5f;
-                    result[r * 4 + 2][index] = (a - b + c) * .5f; result[r * 4 + 3][index] = c;
-                }
-            }
-            return result;
-        }
-        float[][] weights = w.IsConstant ? Weights.GetValue(w, Pack) : Pack(w);
-        if (CpuWinograd24.ShouldUse(backend, tiles, ic, oc, w.IsConstant))
-            return CpuWinograd24.Conv(backend, x, weights, bias, silu);
+        bool use24 = CpuWinograd24.ShouldUse(backend, tiles, ic, oc, w.IsConstant);
+        var weights = Weights.Get(w, use24);
+        if (use24) return CpuWinograd24.ConvPrepared(backend, x, weights.Panels24!, bias, silu);
         if (CpuWinogradPanels.ShouldUse(backend, tiles, ic, oc))
-            return CpuWinogradPanels.Conv(backend, x, weights, bias, silu, false, w.IsConstant);
+            return CpuWinogradPanels.Conv(backend, x, weights, bias, silu, false);
         var output = Tensor.TemporaryUninitialized(batch, oc, h, width); float[] input = x.Data, target = output.Data;
         var transformed = new float[16][]; var products = new float[16][];
         for (int i = 0; i < 16; i++) { transformed[i] = ArrayPool<float>.Shared.Rent(ic * tiles); products[i] = ArrayPool<float>.Shared.Rent(oc * tiles); }
@@ -89,7 +87,7 @@ internal static class CpuWinograd
                         }
                     }
                 });
-                CpuGemm.MultiplyBatch(weights, transformed, products, oc, tiles, ic, backend.Parallel, w.IsConstant);
+                CpuGemm.MultiplyWinograd(weights, transformed, products, tiles, backend.Parallel);
                 CpuScheduling.For(0, oc, backend.Parallel, co =>
                 {
                     for (int ty = 0; ty < th; ty++) for (int tx = 0; tx < tw; tx++)

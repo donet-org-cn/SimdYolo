@@ -34,8 +34,10 @@ internal static class CpuWinogradPanels
         int degree = backend.Parallel.MaxDegreeOfParallelism;
         int workers = degree > 0 ? Math.Min(degree, Environment.ProcessorCount) : Environment.ProcessorCount;
         // 较小的深层特征图可以按变换坐标独立归约，提供更多并行任务。
-        // 只有面板数量足以填满 CPU 时，才改用面板内融合路径。
-        return (tiles + 15) / 16 >= workers && (long)ic + oc <= 512;
+        // 中等大小的窄层即使少一两个面板，省下的两次调度与中间张量读写也能抵消并行度损失。
+        int panels = (tiles + 15) / 16;
+        return (long)ic + oc <= 512 && (panels >= workers ||
+            (panels >= 6 && panels * 4 >= workers * 3 && ic <= 128 && oc <= 128));
     }
 
     /// <summary>在同一线程的 16 块面板内串联 F(2,3) 或 F(4,3) 输入变换、通道归约与逆变换。</summary>
@@ -45,18 +47,16 @@ internal static class CpuWinogradPanels
     /// <param name="bias">按输出通道排列的偏置；为 null 时使用零偏置。</param>
     /// <param name="silu">是否在输出上融合 SiLU 激活。</param>
     /// <param name="four">是否使用每块输出 4×4 的 F(4,3) 变换；否则使用 F(2,3)。</param>
-    /// <param name="constant">权重是否只读，从而允许缓存其打包结果。</param>
     /// <returns>按本算子输出形状生成的临时张量；发布为公开输出前由调用方完成池所有权转移。</returns>
     /// <exception cref="OverflowException">形状或缓冲区元素数量的受检查整数运算超出支持范围。</exception>
-    internal static Tensor Conv(CpuBackend backend, Tensor x, float[][] weights, Tensor? bias, bool silu, bool four, bool constant)
+    internal static Tensor Conv(CpuBackend backend, Tensor x, CpuWinogradWeights weights, Tensor? bias, bool silu, bool four)
     {
         int batch = x.Shape[0], ic = x.Shape[1], h = x.Shape[2], width = x.Shape[3];
-        int oc = weights[0].Length / ic, size = four ? 4 : 2, coordinates = four ? 36 : 16;
+        int oc = weights.Rows, size = four ? 4 : 2, coordinates = four ? 36 : 16;
         int tw = (width + size - 1) / size, tiles = checked(((h + size - 1) / size) * tw);
         // 增加一个缓存行的间隔，避免 2 的幂次通道数使全部变换坐标集中映射到少数 L1 缓存组。
         int panels = (tiles + 15) / 16, inputStride = checked(ic * 16 + 16), productStride = checked(oc * 16 + 16);
-        var packedWeights = CpuPackedGemm.Use(oc) && constant ? CpuWeightBatch<CpuPackedGemm.Matrix>.Prepare(weights, oc, ic,
-            static (weight, rows, depth) => CpuPackedGemm.Prepare(weight, rows, depth, true)) : null;
+        var packedWeights = weights.Panels16;
         float[] input = x.Data; float[]? biases = bias?.Data;
         var output = Tensor.TemporaryUninitialized(batch, oc, h, width); float[] target = output.Data;
         int degree = backend.Parallel.MaxDegreeOfParallelism;
@@ -89,7 +89,7 @@ internal static class CpuWinogradPanels
                     if (packedWeights is not null)
                         CpuPackedGemm.Multiply(packedWeights[coordinate], scratch.Input, scratch.Products, 16, 0, 16,
                                                coordinate * inputStride, coordinate * productStride);
-                    else CpuGemm.MultiplyAvx(weights[coordinate], scratch.Input, scratch.Products, oc, 16, ic, 0, 16,
+                    else CpuGemm.MultiplyAvx(weights.Values[coordinate], scratch.Input, scratch.Products, oc, 16, ic, 0, 16,
                                             coordinate * inputStride, coordinate * productStride);
                 if (four) Inverse4(scratch.Products, target, biases, b, oc, h, width, tw, tile, take, productStride, silu);
                 else Inverse2(scratch.Products, target, biases, b, oc, h, width, tw, tile, take, productStride, silu);

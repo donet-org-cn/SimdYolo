@@ -1,0 +1,177 @@
+{
+  "Baseline": "NuGet 0.11.7",
+  "SignedPackageSha256": "335e022974fb06f195f5cefd981ebce4530b86f33b4282201815cfcdd8a2ac5b",
+  "Hardware": {
+    "CPU": "Intel Core i7-12700",
+    "GPU": "NVIDIA GeForce RTX 3060",
+    "GPUDriver": "610.88",
+    "OS": "Windows x64 10.0.28000",
+    "Runtime": ".NET 10.0.15"
+  },
+  "Settings": {
+    "Warmup": 90,
+    "Seconds": 8,
+    "MinFrames": 50,
+    "Environment": {
+      "DOTNET_PROCESSOR_COUNT": "8",
+      "SIMDYOLO_CPU_AVX512": "0",
+      "SIMDYOLO_VULKAN_CACHE": "0",
+      "SIMDYOLO_BENCHMARK_AFFINITY": "5555",
+      "SIMDYOLO_BENCHMARK_HIGH_QOS": "1"
+    },
+    "DLLs": {
+      "baseline": "e3461678cc282151429062289395b2fd32155c70ca1435d0c82396520396de2a",
+      "candidate": "dbb5f6dd27bdb41acddf32091f3a5788d524600e14a860161e1d666fb0d96844"
+    },
+    "Inputs": {
+      "bus.rgb": "8739ae2c34b8713bcc185201414014011b601159d5ec717275e4a2625f9fbded",
+      "perf-bus.f32": "4312bccf98b9fcd92bbb73c7530f757d62bebb46da5a585bf1da1d642d8040af"
+    },
+    "Models": {
+      "pt/yolov8n.pt": "f59b3d833e2ff32e194b5bb8e08d211dc7c5bdf144b90d2c8412c47ccfc83b36",
+      "pt/yolo26n.pt": "9b09cc8bf347f0fc8a5f7657480587f25db09b34bf33b0652110fb03a8ad4fef"
+    },
+    "Worker": "a3c4c85089d38c1b0ba4a90298b74f39cfb43be01ea89e626405acbf12220f5a"
+  },
+  "Windows": 16,
+  "Frames": 16038,
+  "Checks": {
+    "Checks": 16,
+    "Identical": 8,
+    "MaxAbsTensor": 0.0,
+    "MaxMaskProbability": 0.0,
+    "MaxCoordinatesPx": 0.0001999999999497959,
+    "MaxConfidence": 1.1899999999842592e-06
+  },
+  "Cases": [
+    {
+      "API": "Predict",
+      "Model": "pt/yolov8n.pt",
+      "Backend": "Vulkan",
+      "OutputChecks": {
+        "Checks": 8,
+        "Identical": 8,
+        "MaxAbsTensor": 0.0,
+        "MaxMaskProbability": 0.0,
+        "MaxCoordinatesPx": 0.0,
+        "MaxConfidence": 0.0
+      },
+      "baseline": {
+        "MedianMs": 4.5312,
+        "P95Ms": 6.60535,
+        "ThroughputFps": 206.2772872025485,
+        "CpuMillisecondsPerFrame": 2.210794996508663,
+        "CpuPercent": 5.697935838085225,
+        "WorkingSetMiB": 228.25,
+        "PeakWorkingSetMiB": 234.638671875,
+        "AllocatedBytesPerFrame": 10180.932560410736,
+        "VulkanFrameBufferCapacityMiB": 140.3046875,
+        "ModelLoadMs": 238.13015000000001,
+        "FirstInferenceMs": 305.37170000000003,
+        "Frames": 6681,
+        "Windows": 4,
+        "MedianMsPerWindow": [
+          4.7443,
+          4.23275,
+          4.446,
+          4.6164
+        ]
+      },
+      "candidate": {
+        "MedianMs": 4.2194,
+        "P95Ms": 5.79985,
+        "ThroughputFps": 223.43344218524328,
+        "CpuMillisecondsPerFrame": 1.9839521688994695,
+        "CpuPercent": 5.575976765662153,
+        "WorkingSetMiB": 228.11328125,
+        "PeakWorkingSetMiB": 234.611328125,
+        "AllocatedBytesPerFrame": 10361.470545891916,
+        "VulkanFrameBufferCapacityMiB": 140.3046875,
+        "ModelLoadMs": 238.28505,
+        "FirstInferenceMs": 307.40235,
+        "Frames": 6842,
+        "Windows": 4,
+        "MedianMsPerWindow": [
+          4.186,
+          4.2481,
+          4.1907,
+          5.2028
+        ]
+      }
+    },
+    {
+      "API": "Predict",
+      "Model": "pt/yolo26n.pt",
+      "Backend": "Cpu",
+      "OutputChecks": {
+        "Checks": 8,
+        "Identical": 0,
+        "MaxAbsTensor": 0.0,
+        "MaxMaskProbability": 0.0,
+        "MaxCoordinatesPx": 0.0001999999999497959,
+        "MaxConfidence": 1.1899999999842592e-06
+      },
+      "baseline": {
+        "MedianMs": 27.5855,
+        "P95Ms": 33.06885,
+        "ThroughputFps": 36.00254427490992,
+        "CpuMillisecondsPerFrame": 145.29163586812817,
+        "CpuPercent": 64.84263446121116,
+        "WorkingSetMiB": 161.18359375,
+        "PeakWorkingSetMiB": 173.626953125,
+        "AllocatedBytesPerFrame": 214938.94651570875,
+        "VulkanFrameBufferCapacityMiB": null,
+        "ModelLoadMs": 81.09785,
+        "FirstInferenceMs": 237.89460000000003,
+        "Frames": 1152,
+        "Windows": 4,
+        "MedianMsPerWindow": [
+          27.2797,
+          25.391,
+          27.8913,
+          28.7213
+        ]
+      },
+      "candidate": {
+        "MedianMs": 22.3388,
+        "P95Ms": 28.678,
+        "ThroughputFps": 43.529156106164805,
+        "CpuMillisecondsPerFrame": 125.4197262330824,
+        "CpuPercent": 67.75636220485838,
+        "WorkingSetMiB": 152.529296875,
+        "PeakWorkingSetMiB": 164.85546875,
+        "AllocatedBytesPerFrame": 153461.0060957968,
+        "VulkanFrameBufferCapacityMiB": null,
+        "ModelLoadMs": 88.0917,
+        "FirstInferenceMs": 242.68005,
+        "Frames": 1363,
+        "Windows": 4,
+        "MedianMsPerWindow": [
+          24.9002,
+          23.188,
+          21.0363,
+          21.4896
+        ]
+      }
+    }
+  ],
+  "Tests": {
+    "Inference": {
+      "Command": "dotnet tests/SimdYolo.Tests/bin/Release/net10.0/SimdYolo.Tests.dll --vulkan --models models/pt",
+      "Passed": 148
+    },
+    "Training": {
+      "Command": "dotnet tests/SimdYolo.Training.Tests/bin/Release/net10.0/SimdYolo.Training.Tests.dll --integration --vulkan",
+      "Passed": 20
+    },
+    "NoIntrinsics": {
+      "Command": "DOTNET_EnableHWIntrinsic=0 SIMDYOLO_TEST_FILTER=\"YOLO26 CPU\" dotnet tests/SimdYolo.Tests/bin/Release/net10.0/SimdYolo.Tests.dll",
+      "Passed": 2
+    },
+    "SpirvRebuilt": [
+      "tensor",
+      "topk_pairs",
+      "softmax_rows"
+    ]
+  }
+}

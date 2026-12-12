@@ -104,7 +104,27 @@ public sealed unsafe partial class VulkanBackend
         uint[] parameters = [(uint)rows, (uint)size, (uint)k, largest ? 1u : 0u, nanFirst ? 1u : 0u,
             (uint)(a.Offset % 256 / 4), keys is not null ? 1u : 0u, (uint)(b.Offset % 256 / 4)];
         Dispatch(TopKPipeline("topk_block.spv", parameters), a, b, sorted.Storage!, Upload(scalarZero), parameters, (uint)blocks, (uint)rows);
-        Dispatch(TopKPipeline("topk_merge.spv", parameters), sorted.Storage!, Upload(scalarZero), values.Storage!, indices.Storage!, parameters, (uint)rows);
+        // Each merge retains 512 sorted entries. Alternate the original block
+        // buffer and one scratch tensor, then emit only the requested prefix.
+        int pairs = (blocks + 1) / 2;
+        if (k is >= 64 and <= 512 && blocks >= 2 && (long)rows * pairs * 1024 * sizeof(float) <= 128L * 1024 * 1024)
+        {
+            ulong pipeline = TopKPipeline("topk_pairs.spv", [parameters[3], parameters[4]]);
+            var source = sorted.Storage!;
+            var scratch = pairs > 1 ? AllocateTensor([rows, pairs, 512, 2]).Storage! : source;
+            var zero = Upload(scalarZero);
+            Span<uint> merge = stackalloc uint[3] { (uint)blocks, 256, (uint)k };
+            while (true)
+            {
+                Dispatch(pipeline, source, zero, pairs == 1 ? values.Storage! : scratch, indices.Storage!, merge, (uint)pairs, (uint)rows);
+                if (pairs == 1) break;
+                (source, scratch) = (scratch, source);
+                merge[0] = (uint)pairs;
+                merge[1] = 512;
+                pairs = (pairs + 1) / 2;
+            }
+        }
+        else Dispatch(TopKPipeline("topk_merge.spv", parameters), sorted.Storage!, Upload(scalarZero), values.Storage!, indices.Storage!, parameters, (uint)rows);
         return [values, indices];
     }
 

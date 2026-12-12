@@ -96,6 +96,13 @@ internal static class CpuGemm
         }
     }
 
+    internal static void MultiplyWinograd(CpuWinogradWeights weights, float[][] b, float[][] c, int tiles, ParallelOptions parallel)
+    {
+        if (weights.Panels16 is { } packed)
+            MultiplyCore(weights.Values, b, c, weights.Rows, tiles, weights.Depth, parallel, prepacked: packed);
+        else MultiplyBatch(weights.Values, b, c, weights.Rows, tiles, weights.Depth, parallel);
+    }
+
     /// <summary>验证矩阵批次数与长度，按 B 的 16 列面板分配任务，并在所有输出行间复用打包输入。</summary>
     /// <param name="a">各批次的行主序左矩阵 A[M,K]。</param>
     /// <param name="b">各批次的行主序右矩阵 B[K,N]。</param>
@@ -107,15 +114,17 @@ internal static class CpuGemm
     /// <param name="constant">权重是否只读，从而允许缓存其打包结果。</param>
     /// <exception cref="ArgumentException">输入形状、缓冲区长度或当前快路径要求的参数不匹配。</exception>
     /// <exception cref="OverflowException">形状或缓冲区元素数量的受检查整数运算超出支持范围。</exception>
-    private static void MultiplyCore(float[][] a, float[][] b, float[][] c, int m, int n, int k, ParallelOptions parallel, bool constant = false)
+    /// <param name="prepacked">由 Winograd 变换直接生成的六行交错矩阵。</param>
+    private static void MultiplyCore(float[][] a, float[][] b, float[][] c, int m, int n, int k, ParallelOptions parallel,
+                                     bool constant = false, CpuPackedGemm.Matrix[]? prepacked = null)
     {
         if (a.Length != b.Length || a.Length != c.Length || m < 0 || n < 0 || k < 0) throw new ArgumentException("Invalid GEMM buffer.");
         for (int t = 0; t < a.Length; t++)
             if (a[t].Length < checked(m * k) || b[t].Length < checked(k * n) || c[t].Length < checked(m * n)) throw new ArgumentException("Invalid GEMM buffer.");
         if (m == 0 || n == 0) return;
         if (k == 0) { foreach (var output in c) Array.Clear(output, 0, m * n); return; }
-        var weights = CpuPackedGemm.Use(m) && constant ? CpuWeightBatch<CpuPackedGemm.Matrix>.Prepare(a, m, k,
-            static (weight, rows, depth) => CpuPackedGemm.Prepare(weight, rows, depth, true)) : null;
+        var weights = prepacked ?? (CpuPackedGemm.Use(m) && constant ? CpuWeightBatch<CpuPackedGemm.Matrix>.Prepare(a, m, k,
+            static (weight, rows, depth) => CpuPackedGemm.Prepare(weight, rows, depth, true)) : null);
         int panels = (n + 15) / 16;
         // 为当前批次打包一个 B 列面板，并计算所有输出行的乘积。
         // 参数 index：工作线程、任务或输出元素的索引。
@@ -128,10 +137,20 @@ internal static class CpuGemm
             else MultiplyAvx(a[batch], packed, c[batch], m, n, k, column, take);
         }
         if ((long)a.Length * m * n * k > 262144 && parallel.MaxDegreeOfParallelism != 1)
-            CpuScheduling.For(0, a.Length * panels, parallel,
+        {
+            // 小型 Winograd 变换已有足够独立的矩阵。把相邻列交给同一线程，
+            // 避免两个线程在每个输出行上反复写同一条缓存行。
+            int workers = parallel.MaxDegreeOfParallelism > 0 ? parallel.MaxDegreeOfParallelism : Environment.ProcessorCount;
+            int together = panels is >= 2 and <= 4 && a.Length / 2 >= workers ? panels : 1;
+            CpuScheduling.For(0, a.Length * panels / together, parallel,
                 () => ArrayPool<float>.Shared.Rent(checked(k * 16)),
-                (index, _, scratch) => { Panel(index, scratch); return scratch; },
+                (index, _, scratch) =>
+                {
+                    for (int i = 0; i < together; i++) Panel(index * together + i, scratch);
+                    return scratch;
+                },
                 scratch => ArrayPool<float>.Shared.Return(scratch));
+        }
         else
         {
             var scratch = ArrayPool<float>.Shared.Rent(checked(k * 16));
@@ -148,19 +167,20 @@ internal static class CpuGemm
     /// <param name="n">右矩阵与输出矩阵的列数 N，亦为输出行跨度。</param>
     /// <param name="k">矩阵乘法的归约长度 K。</param>
     /// <param name="offset">右矩阵在源数组中的元素起始偏移。</param>
-    private static unsafe void Pack(float[] b, float[] packed, int column, int take, int n, int k, int offset = 0)
+    /// <param name="targetOffset">当前面板在打包数组中的元素起始偏移。</param>
+    internal static unsafe void Pack(float[] b, float[] packed, int column, int take, int n, int k, int offset = 0, int targetOffset = 0)
     {
         fixed (float* sourceStart = b, target = packed)
         {
             float* source = sourceStart + offset;
             if (take == 16)
                 for (int p = 0; p < k; p++)
-                    CopyFullPanel(source + p * n + column, target + p * 16);
+                    CopyFullPanel(source + p * n + column, target + targetOffset + p * 16);
             else
                 for (int p = 0; p < k; p++)
                 {
-                    for (int j = 0; j < take; j++) target[p * 16 + j] = source[p * n + column + j];
-                    for (int j = take; j < 16; j++) target[p * 16 + j] = 0;
+                    for (int j = 0; j < take; j++) target[targetOffset + p * 16 + j] = source[p * n + column + j];
+                    for (int j = take; j < 16; j++) target[targetOffset + p * 16 + j] = 0;
                 }
         }
     }

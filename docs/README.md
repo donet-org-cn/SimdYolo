@@ -1,8 +1,8 @@
-# SimdYolo 文档导航（源码 0.11.7）
+# SimdYolo 文档导航（源码 0.11.8）
 
-当前源码为 **0.11.7**。 [最新正式版](https://github.com/donet-org-cn/SimdYolo/releases/latest) · [0.11.7 中英文发布说明](releases/v0.11.7.md) · [0.11.7 CPU 与 Vulkan 实测](../artifacts/inference-performance-2026-12-11.md)
+当前源码为 **0.11.8**。 [最新正式版](https://github.com/donet-org-cn/SimdYolo/releases/latest) · [0.11.8 中英文发布说明](releases/v0.11.8.md) · [0.11.8 CPU 与 Vulkan 实测](../artifacts/all-model-performance-2026-12-12.md)
 
-NuGet 包 `SimdYolo` 和 `SimdYolo.Training` 的版本均为 0.11.7。 [SimdYolo](https://www.nuget.org/packages/SimdYolo/0.11.7) · [SimdYolo.Training](https://www.nuget.org/packages/SimdYolo.Training/0.11.7) · [历史加载、首帧及稳定性实测](../artifacts/startup-optimization-0.11.3.md)
+NuGet 包 `SimdYolo` 和 `SimdYolo.Training` 的版本均为 0.11.8。 [SimdYolo](https://www.nuget.org/packages/SimdYolo/0.11.8) · [SimdYolo.Training](https://www.nuget.org/packages/SimdYolo.Training/0.11.8) · [历史加载、首帧及稳定性实测](../artifacts/startup-optimization-0.11.3.md)
 
 ## 从这里开始
 
@@ -41,6 +41,7 @@ dotnet run --project examples/SimdYolo.Web -c Release
 
 | 源码版本 | 对应能力或测量 |
 | --- | --- |
+| 0.11.8 | 多代 YOLO 的 CPU 卷积权重缓存、YOLOv9 分支融合、YOLO26 注意力与 Vulkan 图片输入和分类回读优化。 [发布说明](releases/v0.11.8.md) |
 | 0.11.7 | PT 分割和姿态只取框、SIMD 预处理、CPU 分支缓冲回收、分割原型融合与 Vulkan 分类解码。 [发布说明](releases/v0.11.7.md) |
 | 0.11.6 | 图片推理缓冲区复用、CPU 分块与调度、分割和姿态头 TopK 收集、Vulkan Winograd 工作区及稳定 TopK。[发布说明](releases/v0.11.6.md) |
 | 0.11.5 | ARM64 NEON 卷积、MaxPool 向上取整、PlateNet 导出与 Android Vulkan 加载。[发布说明](releases/v0.11.5.md) |

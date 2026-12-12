@@ -1,6 +1,10 @@
 # 验证记录
 
-当前源码为 **0.11.7**。 [文档导航与下载](docs/README.md) · [0.11.7 中英文发布说明](docs/releases/v0.11.7.md)
+当前源码为 **0.11.8**。 [文档导航与下载](docs/README.md) · [0.11.8 中英文发布说明](docs/releases/v0.11.8.md)
+
+## 0.11.8 CPU 与 Vulkan 推理
+
+11 个模型分别使用 PT 和 ONNX 在 CPU 和 Vulkan 上测试。主测试共 44 组、196 个独立窗口、32,022 帧，另做了 CPU 延长测试和 12 轮交替对照。152 项推理测试、20 项训练测试和 14 项回退检查通过。独立使用 ONNX Runtime 在同一张图片上核验 196 份结果，检测数量、类别和顺序一致。样图核验无法代替验证集 mAP。 [完整报告](artifacts/all-model-performance-2026-12-12.md) · [汇总数据](artifacts/validation/all-models-2026-12-12/summary.json) · [独立核验](artifacts/validation/all-models-2026-12-12/onnx-reference.json)
 
 ## 0.11.7 CPU 与 Vulkan 推理
 

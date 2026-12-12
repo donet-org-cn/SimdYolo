@@ -31,9 +31,24 @@ internal static class CpuWinograd4
            ic + oc <= 512 && (ic >= 80 || oc > 128) && h >= (PaddedSmall ? 20 : 40) && h <= 160 &&
            width >= (PaddedSmall ? 20 : 40) && width <= 160;
     /// <summary>按常量权重张量保存的弱引用 Winograd 变换缓存。</summary>
-    private static readonly ConditionalWeakTable<Tensor, float[][]> Weights = new();
+    private static readonly CpuWinogradWeights.Cache Weights = new(36, TransformWeights);
     /// <summary>F(4,3) 权重变换的 6×3 常量矩阵。</summary>
     private static readonly float[] G = [ .25f, 0, 0, -1f / 6, -1f / 6, -1f / 6, -1f / 6, 1f / 6, -1f / 6, 1f / 24, 1f / 12, 1f / 6, 1f / 24, -1f / 12, 1f / 6, 0, 0, 1 ];
+    private static void TransformWeights(Tensor weight, CpuWinogradWeights weights)
+    {
+        int ic = weights.Depth, oc = weights.Rows;
+        var packed = weights.Values; float[] data = weight.Data;
+        Span<float> temp = stackalloc float[18];
+        for (int co = 0; co < oc; co++) for (int ci = 0; ci < ic; ci++)
+        {
+            int start = (co * ic + ci) * 9, dst = weights.Index(co, ci);
+            for (int r = 0; r < 6; r++) for (int c = 0; c < 3; c++)
+                temp[r * 3 + c] = G[r * 3] * data[start + c] + G[r * 3 + 1] * data[start + 3 + c] + G[r * 3 + 2] * data[start + 6 + c];
+            for (int r = 0; r < 6; r++) for (int c = 0; c < 6; c++)
+                packed[r * 6 + c][dst] = temp[r * 3] * G[c * 3] + temp[r * 3 + 1] * G[c * 3 + 1] + temp[r * 3 + 2] * G[c * 3 + 2];
+        }
+    }
+
     /// <summary>以 F(4,3) 变换权重和输入，缓存只读权重；按图块数选择线程私有面板或按变换坐标并行的全图路径。</summary>
     /// <param name="backend">提供并行线程预算和 CPU 执行器的后端。</param>
     /// <param name="x">输入张量；空间算子使用 NCHW 布局。</param>
@@ -45,28 +60,11 @@ internal static class CpuWinograd4
     {
         int batch = x.Shape[0], ic = x.Shape[1], h = x.Shape[2], width = x.Shape[3], oc = w.Shape[0];
         int th = (h + 3) / 4, tw = (width + 3) / 4, tiles = th * tw;
-        // 用 F(4,3) 权重矩阵变换每个输入/输出通道的 3×3 核，生成 36 个坐标矩阵。
-        // 参数 weight：当前深度卷积或 Winograd 变换使用的权重张量。
-        // 返回值：按变换坐标排列的权重或输入数组。
-        float[][] Pack(Tensor weight)
-        {
-            var packed = Enumerable.Range(0, 36).Select(_ => new float[oc * ic]).ToArray(); float[] data = weight.Data;
-            Span<float> temp = stackalloc float[18];
-            for (int co = 0; co < oc; co++) for (int ci = 0; ci < ic; ci++)
-            {
-                int start = (co * ic + ci) * 9, dst = co * ic + ci;
-                for (int r = 0; r < 6; r++) for (int c = 0; c < 3; c++)
-                    temp[r * 3 + c] = G[r * 3] * data[start + c] + G[r * 3 + 1] * data[start + 3 + c] + G[r * 3 + 2] * data[start + 6 + c];
-                for (int r = 0; r < 6; r++) for (int c = 0; c < 6; c++)
-                    packed[r * 6 + c][dst] = temp[r * 3] * G[c * 3] + temp[r * 3 + 1] * G[c * 3 + 1] + temp[r * 3 + 2] * G[c * 3 + 2];
-            }
-            return packed;
-        }
-        float[][] weights = w.IsConstant ? Weights.GetValue(w, Pack) : Pack(w);
-        if (CpuWinograd424.ShouldUse(backend, tiles, ic, oc, w.IsConstant))
-            return CpuWinograd424.Conv(backend, x, weights, bias, silu);
+        bool use24 = CpuWinograd424.ShouldUse(backend, tiles, ic, oc, w.IsConstant);
+        var weights = Weights.Get(w, use24);
+        if (use24) return CpuWinograd424.ConvPrepared(backend, x, weights.Panels24!, bias, silu);
         if (CpuWinogradPanels.ShouldUse(backend, tiles, ic, oc))
-            return CpuWinogradPanels.Conv(backend, x, weights, bias, silu, true, w.IsConstant);
+            return CpuWinogradPanels.Conv(backend, x, weights, bias, silu, true);
         var output = Tensor.TemporaryUninitialized(batch, oc, h, width); float[] input = x.Data, target = output.Data;
         var transformed = new float[36][]; var products = new float[36][];
         for (int i = 0; i < 36; i++) { transformed[i] = ArrayPool<float>.Shared.Rent(ic * tiles); products[i] = ArrayPool<float>.Shared.Rent(oc * tiles); }
@@ -136,7 +134,7 @@ internal static class CpuWinograd4
                         }
                     }
                 });
-                CpuGemm.MultiplyBatch(weights, transformed, products, oc, tiles, ic, backend.Parallel, w.IsConstant);
+                CpuGemm.MultiplyWinograd(weights, transformed, products, tiles, backend.Parallel);
                 CpuScheduling.For(0, oc, backend.Parallel, co =>
                 {
                     Span<float> temp = stackalloc float[24]; Span<float> result = stackalloc float[4];

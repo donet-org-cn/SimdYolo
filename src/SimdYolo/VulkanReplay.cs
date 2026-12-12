@@ -23,7 +23,10 @@ public sealed unsafe partial class VulkanBackend
     /// <param name="InputOffset">输入在上传缓冲区中的字节偏移。</param>
     /// <param name="Outputs">输出的形状、下载位置和别名说明。</param>
     /// <param name="BoxesOnly">是否只录制了检测框分支。</param>
-    private sealed record ReplayPlan(int[] InputShape, int InputLength, GpuBuffer InputHost, ulong InputOffset, ReplayOutput[] Outputs, bool BoxesOnly);
+    /// <param name="Image">图片接口可使用紧凑检测头，原始输出需要完整类别。</param>
+    /// <param name="Reduced">已经在设备端选出每个锚点的最佳类别。</param>
+    private sealed record ReplayPlan(int[] InputShape, int InputLength, GpuBuffer InputHost, ulong InputOffset, ReplayOutput[] Outputs,
+                                     bool BoxesOnly, bool Image, bool Reduced);
     /// <summary>取得无需重新录制计算图而完成提交的推理帧数。</summary>
     /// <value>成功重放后递增的累计计数。</value>
     public long ReplayedFrames { get; private set; }
@@ -68,7 +71,9 @@ public sealed unsafe partial class VulkanBackend
     /// <summary>保存输入形状、上传位置和输出下载位置，并记录重复输出张量的别名。</summary>
     /// <param name="outputs">当前帧的最终输出张量数组。</param>
     /// <param name="pending">各输出对应的设备区段与合并下载区中的字节偏移。</param>
-    private void CompleteReplay(Tensor[] outputs, List<(Tensor Tensor, DeviceStorage Storage, ulong Offset)> pending)
+    /// <param name="image">是否为图片接口录制命令。</param>
+    /// <param name="reduced">是否已归约类别通道。</param>
+    private void CompleteReplay(Tensor[] outputs, List<(Tensor Tensor, DeviceStorage Storage, ulong Offset)> pending, bool image, bool reduced)
     {
         var descriptions = new ReplayOutput[outputs.Length];
         var aliases = new Dictionary<Tensor, int>(ReferenceEqualityComparer.Instance);
@@ -77,7 +82,7 @@ public sealed unsafe partial class VulkanBackend
             if (!aliases.TryGetValue(outputs[i], out int alias)) { alias = i; aliases.Add(outputs[i], i); }
             descriptions[i] = new((int[])outputs[i].Shape.Clone(), outputs[i].Length, pending[i].Offset, alias);
         }
-        replayPlan = new((int[])replayCaptureInput!.Shape.Clone(), replayCaptureInput.Length, replayInputHost!, replayInputHostOffset, descriptions, replayBoxesOnly);
+        replayPlan = new((int[])replayCaptureInput!.Shape.Clone(), replayCaptureInput.Length, replayInputHost!, replayInputHostOffset, descriptions, replayBoxesOnly, image, reduced);
     }
 
     /// <summary>清除本帧捕获状态，不销毁已经建立且仍有效的重放计划。</summary>
@@ -94,42 +99,65 @@ public sealed unsafe partial class VulkanBackend
 
     /// <summary>按固定形状更新上传区并重新提交已录制命令；同步后为本次结果分配独立主机数组。</summary>
     /// <param name="input">由主机数组支持的可变输入，形状须与录制命令匹配。</param>
-    /// <param name="outputs">成功重放时返回的主机结果数组；条件不匹配时为空数组。</param>
-    /// <param name="outputPool">同步解码返回前归还的主机数组池。</param>
-    /// <param name="boxesOnly">当前请求需要的检测头模式。</param>
-    /// <returns>成功提交重放并生成输出时为 true；条件不匹配时为 false。</returns>
-    /// <exception cref="ObjectDisposedException">后端已经释放。</exception>
-    /// <exception cref="InvalidOperationException">重放栅栏重置、命令提交或等待失败；失败会同时清除重放计划。</exception>
-    /// <remarks>每次推理的公开输出使用独立主机数组；后续帧复用上传/下载区不会改写已返回的数据。</remarks>
-    internal bool TryReplay(Tensor input, out Tensor[] outputs, CpuTensorPool? outputPool, bool boxesOnly)
+    /// <param name="outputs">重放成功时返回完整的独立主机数组。</param>
+    internal bool TryReplayRaw(Tensor input, out Tensor[] outputs)
     {
         lock (gate)
         {
             ObjectDisposedException.ThrowIf(disposed, this);
             outputs = [];
-            if (replayPlan is not { } plan || plan.BoxesOnly != boxesOnly || frameActive || input.Storage is not null || input.IsConstant || input.Length != plan.InputLength || !input.Shape.AsSpan().SequenceEqual(plan.InputShape)) return false;
-            try
-            {
-                fixed (float* source = input.Data)
-                    Buffer.MemoryCopy(source, (byte*)plan.InputHost.Mapped + plan.InputOffset, (long)input.Length * sizeof(float), (long)input.Length * sizeof(float));
-                ulong submittedFence = fence; Check(Vk.ResetFences(device, 1, &submittedFence), "ResetFences(replay)");
-                nint submittedCommand = command;
-                SubmitInfo submit = new() { Type = 4, CommandCount = 1, Commands = &submittedCommand };
-                Check(Vk.Submit(queue, 1, &submit, fence), "QueueSubmit(replay)"); WaitForSubmission(submittedFence);
-                outputs = new Tensor[plan.Outputs.Length];
-                for (int i = 0; i < outputs.Length; i++)
-                {
-                    var description = plan.Outputs[i];
-                    if (description.Alias != i) { outputs[i] = outputs[description.Alias]; continue; }
-                    float[] values = outputPool?.Rent(description.Length, clear: false) ?? GC.AllocateUninitializedArray<float>(description.Length);
-                    fixed (float* target = values)
-                        Buffer.MemoryCopy((byte*)staging[2].Mapped + description.Offset, target, (long)values.Length * sizeof(float), (long)values.Length * sizeof(float));
-                    outputs[i] = new(values, description.Shape);
-                }
-                ReplayedFrames++;
-                return true;
-            }
-            catch { InvalidateReplay(); throw; }
+            if (replayPlan is not { Image: false } plan || frameActive || input.Storage is not null || input.IsConstant ||
+                input.Length != plan.InputLength || !input.Shape.AsSpan().SequenceEqual(plan.InputShape)) return false;
+            fixed (float* source = input.Data)
+                Buffer.MemoryCopy(source, (byte*)plan.InputHost.Mapped + plan.InputOffset, (long)input.Length * sizeof(float), (long)input.Length * sizeof(float));
+            outputs = SubmitReplay(plan, null);
+            return true;
         }
+    }
+
+    // 在同一把锁内检查重放计划、写入上传区并等待完成。映射地址绝不跨调用保存。
+    internal bool TryReplayImage(ReadOnlySpan<byte> pixels, int width, int height, int targetWidth, int targetHeight,
+        bool bgr, int rowStride, ref ImagePreprocessor.ColumnMap? columns, CpuTensorPool pool, bool boxesOnly,
+        out Letterbox transform, out Tensor[] outputs, out bool reduced)
+    {
+        lock (gate)
+        {
+            ObjectDisposedException.ThrowIf(disposed, this);
+            transform = default;
+            outputs = [];
+            reduced = false;
+            if (replayPlan is not { Image: true } plan || frameActive || plan.BoxesOnly != boxesOnly ||
+                !plan.InputShape.AsSpan().SequenceEqual([1, 3, targetHeight, targetWidth])) return false;
+            int stride = ImagePreprocessor.ValidatePixels(pixels, width, height, targetWidth, targetHeight, rowStride);
+            var destination = new Span<float>((byte*)plan.InputHost.Mapped + plan.InputOffset, plan.InputLength);
+            transform = ImagePreprocessor.WriteLetterbox(pixels, width, height, targetWidth, targetHeight, bgr, stride, destination, ref columns);
+            outputs = SubmitReplay(plan, pool);
+            reduced = plan.Reduced;
+            return true;
+        }
+    }
+
+    private Tensor[] SubmitReplay(ReplayPlan plan, CpuTensorPool? outputPool)
+    {
+        try
+        {
+            ulong submittedFence = fence; Check(Vk.ResetFences(device, 1, &submittedFence), "ResetFences(replay)");
+            nint submittedCommand = command;
+            SubmitInfo submit = new() { Type = 4, CommandCount = 1, Commands = &submittedCommand };
+            Check(Vk.Submit(queue, 1, &submit, fence), "QueueSubmit(replay)"); WaitForSubmission(submittedFence);
+            var outputs = new Tensor[plan.Outputs.Length];
+            for (int i = 0; i < outputs.Length; i++)
+            {
+                var description = plan.Outputs[i];
+                if (description.Alias != i) { outputs[i] = outputs[description.Alias]; continue; }
+                float[] values = outputPool?.Rent(description.Length, clear: false) ?? GC.AllocateUninitializedArray<float>(description.Length);
+                fixed (float* target = values)
+                    Buffer.MemoryCopy((byte*)staging[2].Mapped + description.Offset, target, (long)values.Length * sizeof(float), (long)values.Length * sizeof(float));
+                outputs[i] = new(values, description.Shape);
+            }
+            ReplayedFrames++;
+            return outputs;
+        }
+        catch { InvalidateReplay(); throw; }
     }
 }

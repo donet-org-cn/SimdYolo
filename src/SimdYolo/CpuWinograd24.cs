@@ -39,13 +39,18 @@ internal static class CpuWinograd24
     /// <exception cref="OverflowException">形状或缓冲区元素数量的受检查整数运算超出支持范围。</exception>
     internal static Tensor Conv(CpuBackend backend, Tensor x, float[][] weights, Tensor? bias, bool silu)
     {
+        int ic = x.Shape[1], oc = weights[0].Length / ic;
+        return ConvPrepared(backend, x, CpuWeightBatch<CpuPointwise24.Matrix>.Prepare(weights, oc, ic, CpuPointwise24.Prepare), bias, silu);
+    }
+
+    internal static Tensor ConvPrepared(CpuBackend backend, Tensor x, CpuPointwise24.Matrix[] packedWeights, Tensor? bias, bool silu)
+    {
         int batch = x.Shape[0], ic = x.Shape[1], h = x.Shape[2], width = x.Shape[3];
-        int oc = weights[0].Length / ic, tw = (width + 1) / 2;
+        int oc = packedWeights[0].Rows, tw = (width + 1) / 2;
         int tiles = checked(((h + 1) / 2) * tw), panels = (tiles + 23) / 24;
         // 坐标优先布局中保留一个缓存行的间隔。
         // 避免各变换平面反复映射到相同的少数 L1 缓存组。
         int inputStride = checked(ic * 24 + 16), productStride = checked(oc * 24 + 16);
-        var packedWeights = CpuWeightBatch<CpuPointwise24.Matrix>.Prepare(weights, oc, ic, CpuPointwise24.Prepare);
         float[] input = x.Data; float[]? biases = bias?.Data;
         var output = Tensor.TemporaryUninitialized(batch, oc, h, width); float[] target = output.Data;
         int degree = backend.Parallel.MaxDegreeOfParallelism;

@@ -6,10 +6,137 @@ internal static class ImageInferenceTests
     internal static void Run(Action<string, Action> test, bool vulkan)
     {
         test("RGB24 SIMD letterbox matches independent scalar sampling including tightly bounded rows", CheckLetterbox);
+        test("Dense image head SIMD threshold preserves ties, NaNs, cutoffs and tails", CheckDenseThreshold);
+        if (vulkan) test("Dense image head Vulkan reduction handles offset views, ties, NaNs and fallback layouts", CheckDenseReduction);
+        if (vulkan) test("Dense image head Vulkan replay preserves NMS, raw outputs, masks, poses and image strides", CheckDenseReplay);
         foreach (var device in vulkan ? new[] { ComputeDevice.Cpu, ComputeDevice.Vulkan } : [ComputeDevice.Cpu])
         {
             test($"Alternating PT box and full output on {device}", () => CheckPredictionModes(device));
             test($"Nearest resize and residual add on {device}", () => CheckResizeAdd(device));
+        }
+    }
+
+    private static void CheckDenseThreshold()
+    {
+        const int anchors = 291, classes = 80;
+        var head = new Tensor(1, 4 + classes, anchors);
+        for (int i = 0; i < anchors; i++)
+        {
+            head.Data[i] = 4 + i * 3;
+            head.Data[anchors + i] = 4;
+            head.Data[2 * anchors + i] = head.Data[3 * anchors + i] = 2;
+            head.Data[5 * anchors + i] = float.NaN;
+        }
+        foreach (int i in new[] { 0, 31, 63, 96, 127, 256, 290 })
+            head.Data[83 * anchors + i] = head.Data[6 * anchors + i] = .5f;
+        head.Data[83 * anchors + 222] = .9f;
+        head.Data[83 * anchors + 223] = float.PositiveInfinity;
+        var transposed = TensorOps.Transpose(head, [0, 2, 1]);
+        var transform = new Letterbox(1024, 8, 1024, 8, 1, 1, 0, 0);
+        foreach (float threshold in new[] { 0, .5f, MathF.BitIncrement(.5f), 1 })
+        {
+            var options = new DetectorOptions { ClassCount = classes, Confidence = threshold };
+            var expected = DetectionDecoder.Decode(transposed, transform, options with { OutputLayout = OutputLayout.ChannelsLast });
+            var result = DetectionDecoder.Decode(head, transform, options with { OutputLayout = OutputLayout.ChannelsFirst });
+            if (!result.SequenceEqual(expected) || threshold == .5f && (result.Count != 8 || result[1].ClassId != 2))
+                throw new Exception("Dense head filtering changed a score or class.");
+        }
+    }
+
+    private static void CheckDenseReduction()
+    {
+        var method = typeof(VulkanBackend).GetMethod("TryReduceImageClasses", BindingFlags.Instance | BindingFlags.NonPublic)!;
+        using var gpu = new VulkanBackend();
+        foreach (int anchors in new[] { 255, 256, 289, 8400 })
+        {
+            GpuTopKTests.WithFrame(gpu, () =>
+            {
+                const int classes = 80;
+                var values = new float[(classes + 4) * anchors];
+                for (int i = 0; i < anchors; i++)
+                {
+                    values[i] = i;
+                    values[4 * anchors + i] = float.NaN;
+                    values[6 * anchors + i] = .25f;
+                    values[83 * anchors + i] = (i & 1) == 0 ? .25f : .7f;
+                }
+                var source = GpuTopKTests.DeviceTensor(gpu, values, [1, classes + 4, anchors], 7);
+                Tensor[] head = [source];
+                var options = new DetectorOptions { Task = YoloTask.Detection, ClassCount = classes };
+                bool Reduce(DetectorOptions config) => (bool)method.Invoke(gpu, [head, config])!;
+                if (Reduce(options with { OutputLayout = OutputLayout.ChannelsLast }) ||
+                    Reduce(options with { OutputLayout = OutputLayout.EndToEnd }) ||
+                    Reduce(options with { ClassCount = classes - 1 }) || !ReferenceEquals(head[0], source))
+                    throw new Exception("A non-matching detection layout was reduced.");
+                if (Reduce(options) != (anchors >= 256)) throw new Exception("Unexpected class reduction dispatch.");
+                if (anchors < 256) return;
+                if (!head[0].Shape.AsSpan().SequenceEqual([1, 6, anchors])) throw new Exception("Wrong reduced shape.");
+                float[] reduced = head[0].Data;
+                for (int i = 0; i < anchors; i++)
+                    if (reduced[i] != i || reduced[4 * anchors + i] != values[83 * anchors + i] ||
+                        reduced[5 * anchors + i] != ((i & 1) == 0 ? 2 : 79))
+                        throw new Exception("Incorrect class, confidence or offset in compact image head.");
+            });
+        }
+    }
+
+    private static void CheckDenseReplay()
+    {
+        const int size = 17, count = size * size, classes = 20;
+        foreach (var task in new[] { YoloTask.Detection, YoloTask.Segmentation, YoloTask.Pose })
+        {
+            int fields = 4 + classes + (task == YoloTask.Detection ? 0 : 3);
+            var weights = new float[fields * 3];
+            var bias = new float[fields];
+            bias[0] = bias[1] = 8;
+            bias[2] = bias[3] = 5;
+            weights[6 * 3] = weights[9 * 3] = 1; // 同分时选择类别 2。
+            weights[23 * 3 + 2] = 1;
+            for (int i = 24; i < fields; i++) weights[i * 3 + i % 3] = 1;
+            var nodes = new List<OnnxFixtures.Node> { new("Conv", ["images", "w", "b"], ["grid"]), new("Reshape", ["grid", "shape"], ["head"]) };
+            var outputs = new List<(string, int[], int)> { ("head", [1, fields, count], 1) };
+            if (task == YoloTask.Segmentation)
+            {
+                nodes.Add(new("Sigmoid", ["images"], ["proto"]));
+                outputs.Add(("proto", [1, 3, size, size], 1));
+            }
+            string path = OnnxFixtures.Write($"dense-replay-{task}", [1, 3, size, size], nodes.ToArray(),
+                [new("w", weights, [fields, 3, 1, 1]), new("b", bias, [fields]), new("shape", [1, fields, count], [3], 7)], outputs.ToArray());
+            var options = new DetectorOptions { Device = ComputeDevice.Vulkan, Task = task, ClassCount = classes, KeypointCount = 1 };
+            using var session = new YoloDetector(path, options);
+            using var reference = new YoloDetector(path, options);
+            var input = new Tensor(1, 3, size, size);
+            var held = session.PredictRaw(input)[0];
+            var saved = held.Data.ToArray();
+            for (int frame = 0; frame < 6; frame++)
+            {
+                int w = frame % 2 == 0 ? 17 : 27, h = frame % 3 == 0 ? 17 : 23, stride = w * 3 + 5;
+                bool bgr = frame % 2 == 1;
+                byte[] pixels = new byte[(h - 1) * stride + w * 3];
+                new Random(492 + frame).NextBytes(pixels);
+                float threshold = frame == 3 ? 1 : .4f;
+                var (tensor, transform) = ImagePreprocessor.Letterbox(pixels, w, h, size, size, bgr, stride);
+                var expected = VisionDecoder.Decode(reference.PredictRaw(tensor), transform, options with { Confidence = threshold });
+                var actual = session.Predict(pixels, w, h, threshold, bgr, stride);
+                if (actual.Count != expected.Count || threshold < 1 && actual.Count != 2) throw new Exception("Dense NMS changed.");
+                for (int i = 0; i < actual.Count; i++)
+                {
+                    var a = actual[i]; var e = expected[i];
+                    if (a.Box != e.Box || !a.Keypoints.SequenceEqual(e.Keypoints) || e.Mask is not null &&
+                        (a.Mask is null || !a.Mask.Probabilities.AsSpan().SequenceEqual(e.Mask.Probabilities)))
+                        throw new Exception("Dense class selection changed output or lost payload.");
+                }
+                if (frame == 2)
+                {
+                    try { session.Predict(pixels.AsSpan(1), w, h, bgr, stride); throw new Exception("Short image accepted during replay."); }
+                    catch (ArgumentException) { }
+                }
+            }
+            if (Environment.GetEnvironmentVariable("SIMDYOLO_VULKAN_REPLAY") != "0" && session.ReplayedFrames < 3)
+                throw new Exception("Dense image graph was not replayed.");
+            var next = session.PredictRaw(input)[0];
+            if (!held.Data.AsSpan().SequenceEqual(saved) || !next.Data.AsSpan().SequenceEqual(saved) || next.Shape[1] != fields)
+                throw new Exception("Reduced image head leaked into raw output.");
         }
     }
 

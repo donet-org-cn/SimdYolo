@@ -36,8 +36,8 @@ internal static class CpuEndToEnd
         var result = Tensor.TemporaryUninitialized(input.Shape[0], count, fields);
         if (count == 0 || input.Shape[0] == 0) return result;
         float[] target = result.Data;
-        var anchorHeap = new Entry[count];
-        var selected = new Entry[count];
+        Span<Entry> anchorHeap = count <= 512 ? stackalloc Entry[count] : new Entry[count];
+        Span<Entry> selected = count <= 512 ? stackalloc Entry[count] : new Entry[count];
         float[] maxima = ArrayPool<float>.Shared.Rent(anchors);
         try
         {
@@ -56,14 +56,19 @@ internal static class CpuEndToEnd
                 }
                 int used = 0;
                 for (int a = 0; a < anchors; a++) AddPt(anchorHeap, ref used, new(maxima[a], a));
+                // 每个入选锚点至少贡献一个达到堆顶得分的类别。严格低于此值的候选不可能进入第二阶段。
+                // 并列、NaN 和有符号零仍交给原比较器处理。
+                float cutoff = anchorHeap[0].Score;
                 used = 0;
                 for (int c = 0; c < classes; c++)
                     for (int rank = 0; rank < count; rank++)
                     {
                         int a = anchorHeap[rank].Index;
-                        AddPt(selected, ref used, new(source[offset + (c + 4) * anchors + a], a * classes + c));
+                        float score = source[offset + (c + 4) * anchors + a];
+                        if (score < cutoff) continue;
+                        AddPt(selected, ref used, new(score, a * classes + c));
                     }
-                Array.Sort(selected, ComparePt);
+                selected.Sort(ComparePt);
                 for (int i = 0; i < count; i++)
                 {
                     int index = selected[i].Index, anchor = index / classes, dst = (b * count + i) * fields;
@@ -110,7 +115,7 @@ internal static class CpuEndToEnd
     /// <param name="heap">保留当前最优候选的固定容量堆。</param>
     /// <param name="count">当前有效候选数；引用参数会随插入更新。</param>
     /// <param name="candidate">准备加入候选堆的新条目。</param>
-    private static void AddPt(Entry[] heap, ref int count, Entry candidate)
+    private static void AddPt(Span<Entry> heap, ref int count, Entry candidate)
     {
         if (count < heap.Length)
         {
@@ -147,12 +152,14 @@ internal static class CpuEndToEnd
     internal static Tensor SelectOnnx(Tensor input, int maximum, int classes)
     {
         int anchors = input.Shape[2], channels = input.Shape[1], extra = channels - classes - 4, fields = 6 + extra;
+        if (maximum < 0 || maximum > anchors) throw new ArgumentOutOfRangeException(nameof(maximum));
+        if (maximum == 0) return Tensor.TemporaryUninitialized(input.Shape[0], 0, fields);
         float[] source = input.Data;
         float[] maxima = ArrayPool<float>.Shared.Rent(anchors);
         try
         {
-            var anchorHeap = new Entry[maximum];
-            var selected = new Entry[maximum];
+            Span<Entry> anchorHeap = maximum <= 512 ? stackalloc Entry[maximum] : new Entry[maximum];
+            Span<Entry> selected = maximum <= 512 ? stackalloc Entry[maximum] : new Entry[maximum];
             var result = Tensor.TemporaryUninitialized(input.Shape[0], maximum, fields);
             float[] target = result.Data;
             for (int batch = 0; batch < input.Shape[0]; batch++)
@@ -173,14 +180,19 @@ internal static class CpuEndToEnd
                 }
                 int count = 0;
                 for (int a = 0; a < anchors; a++) Add(anchorHeap, ref count, new(maxima[a], a));
-                Array.Sort(anchorHeap, Compare);
+                float cutoff = anchorHeap[0].Score;
+                anchorHeap.Sort(Compare);
                 count = 0;
                 // 按类别依次遍历连续的输入平面，堆中缓存得分。
                 // 并列项使用导出图中的第一阶段排序位置。
                 for (int c = 0; c < classes; c++)
                     for (int rank = 0; rank < maximum; rank++)
-                        Add(selected, ref count, new(source[offset + (c + 4) * anchors + anchorHeap[rank].Index], rank * classes + c));
-                Array.Sort(selected, Compare);
+                    {
+                        float score = source[offset + (c + 4) * anchors + anchorHeap[rank].Index];
+                        if (score < cutoff) continue;
+                        Add(selected, ref count, new(score, rank * classes + c));
+                    }
+                selected.Sort(Compare);
                 for (int i = 0; i < maximum; i++)
                 {
                     int index = selected[i].Index, anchor = anchorHeap[index / classes].Index, c = index % classes, dst = (batch * maximum + i) * fields;
@@ -211,7 +223,7 @@ internal static class CpuEndToEnd
     /// <param name="heap">保留当前最优候选的固定容量堆。</param>
     /// <param name="count">当前有效候选数；引用参数会随插入更新。</param>
     /// <param name="candidate">准备加入候选堆的新条目。</param>
-    private static void Add(Entry[] heap, ref int count, Entry candidate)
+    private static void Add(Span<Entry> heap, ref int count, Entry candidate)
     {
         if (count < heap.Length)
         {

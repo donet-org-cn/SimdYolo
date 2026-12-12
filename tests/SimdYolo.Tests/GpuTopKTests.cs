@@ -12,7 +12,8 @@ internal static class GpuTopKTests
         test("GPU last-axis TopK preserves NaNs, signed zero, ties, offsets, tails and batches", () => WithGpu(backend =>
         {
             MethodInfo topK = typeof(VulkanBackend).GetMethod("TryTopKLastAxis", BindingFlags.Instance | BindingFlags.NonPublic)!;
-            foreach (var (rows, size, count) in new[] { (2, 257, 33), (1, 513, 301), (1, 19, 19), (1, 263, 0) })
+            foreach (var (rows, size, count) in new[] { (2, 257, 33), (1, 513, 301), (1, 19, 19), (1, 263, 0),
+                (3, 257, 64), (2, 769, 512), (2, 8400, 300), (1, 24000, 300), (1, 65536, 512), (1, 529, 513) })
                 foreach (bool largest in new[] { false, true })
                 {
                     float[] source = Enumerable.Range(0, rows * size).Select(i => (i % 19 - 9) * .03f).ToArray();
@@ -39,7 +40,7 @@ internal static class GpuTopKTests
         {
             MethodInfo cpuTopK = typeof(Tensor).Assembly.GetType("SimdYolo.PtModel")!.GetMethod("EndToEndTopK", BindingFlags.Static | BindingFlags.NonPublic)!;
             MethodInfo gpuTopK = typeof(VulkanBackend).GetMethod("TryEndToEndTopK", BindingFlags.Instance | BindingFlags.NonPublic)!;
-            foreach (var (batch, anchors, classes, maximum) in new[] { (2, 263, 5, 17), (1, 521, 7, 77), (2, 37, 3, 300), (1, 263, 1, 263) })
+            foreach (var (batch, anchors, classes, maximum) in new[] { (2, 263, 5, 17), (1, 521, 7, 77), (2, 37, 3, 300), (1, 263, 1, 263), (2, 8400, 80, 300) })
             {
                 var cpuInput = new Tensor(batch, classes + 4, anchors);
                 for (int b = 0; b < batch; b++)
@@ -66,7 +67,7 @@ internal static class GpuTopKTests
         test("GPU ONNX end-to-end TopK keeps NaNs first and selection-rank ties", () => WithGpu(backend =>
         {
             MethodInfo gpuTopK = typeof(VulkanBackend).GetMethod("TryEndToEndTopKOnnx", BindingFlags.Instance | BindingFlags.NonPublic)!;
-            foreach (var (batch, anchors, classes, maximum) in new[] { (2, 263, 5, 17), (1, 513, 7, 77), (2, 37, 3, 37), (1, 263, 1, 263) })
+            foreach (var (batch, anchors, classes, maximum) in new[] { (2, 263, 5, 17), (1, 513, 7, 77), (2, 37, 3, 37), (1, 263, 1, 263), (2, 8400, 80, 300) })
             {
                 var cpuInput = new Tensor(batch, classes + 4, anchors);
                 int k = Math.Min(maximum, anchors);

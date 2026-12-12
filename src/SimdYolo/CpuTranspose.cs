@@ -43,7 +43,7 @@ internal static class CpuTranspose
     /// <param name="start">当前批次平面在源和目标数组中的起始元素偏移。</param>
     /// <param name="rows">矩阵逻辑行数。</param>
     /// <param name="columns">矩阵逻辑列数。</param>
-    private static unsafe void PlaneSimd(float[] source, float[] target, int start, int rows, int columns)
+    internal static unsafe void PlaneSimd(float[] source, float[] target, int start, int rows, int columns)
     {
         fixed (float* input = source, output = target)
         {

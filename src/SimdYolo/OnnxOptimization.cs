@@ -54,7 +54,7 @@ internal sealed partial class OnnxModel
         bool ConstantInput(int index) => node.Inputs.Length <= index || node.Inputs[index] == "" || plan.Constants.Contains(node.Inputs[index]);
         return node.Op switch
         {
-            "Constant" or "Identity" or "Cast" or "Conv" or "_ConcatConv" or "ConvTranspose" or "BatchNormalization" or
+            "Constant" or "Identity" or "Cast" or "Conv" or "_ConcatConv" or "_CpuAttention" or "ConvTranspose" or "BatchNormalization" or
             "Sigmoid" or "Relu" or "LeakyRelu" or "Tanh" or "Softmax" or "Add" or "Sub" or "Mul" or "Div" or "Mod" or "Pow" or
             "Sqrt" or "Exp" or "Neg" or "Abs" or "Max" or "Min" or "MatMul" or "Gemm" or "MaxPool" or "AveragePool" or
             "GlobalAveragePool" or "Concat" or "Transpose" or "Flatten" or "Shape" or "Gather" or "GatherElements" or

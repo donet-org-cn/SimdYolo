@@ -268,7 +268,7 @@ public sealed class YoloDetector : IDisposable
     /// <exception cref="OverflowException">输入维度乘积、运行时形状或索引转换超过受支持整数范围。</exception>
     public Tensor[] PredictRaw(Tensor nchw)
     {
-        lock (gate) return RunInference(nchw, borrowOutputs: false);
+        lock (gate) return RunInference(nchw, out _, borrowOutputs: false);
     }
 
     private void CheckPredictionState()
@@ -277,8 +277,9 @@ public sealed class YoloDetector : IDisposable
         if (inferenceRunning) throw new InvalidOperationException("Reentrant inference on the same session is not supported.");
     }
 
-    private Tensor[] RunInference(Tensor nchw, bool borrowOutputs, bool boxesOnly = false)
+    private Tensor[] RunInference(Tensor nchw, out bool reduced, bool borrowOutputs, bool boxesOnly = false)
     {
+        reduced = false;
         Tensor[] RunModel() => boxesOnly ? ((PtModel)model).Run(nchw, boxesOnly: true) : model.Run(nchw);
         CheckPredictionState();
         if (Tensor.Count(nchw.Shape) != nchw.Length) throw new ArgumentException("Input tensor shape does not match its storage.", nameof(nchw));
@@ -299,13 +300,17 @@ public sealed class YoloDetector : IDisposable
             CpuTensorPool.Current = null;
             var outputPool = borrowOutputs ? tensorPool : null;
             var replay = options.LayerCompleted is null ? backend as VulkanBackend : null;
-            if (replay is not null && replay.TryReplay(nchw, out var cached, outputPool, boxesOnly)) return cached;
+            if (!borrowOutputs && replay is not null && replay.TryReplayRaw(nchw, out var cached)) return cached;
             device.BeginFrame();
             try
             {
                 replay?.BeginReplayCapture(nchw, boxesOnly);
                 var outputs = RunModel();
-                if (outputPool is not null && backend is VulkanBackend vulkan) vulkan.DownloadFrameOutputs(outputs, outputPool);
+                if (outputPool is not null && backend is VulkanBackend vulkan)
+                {
+                    reduced = options.LayerCompleted is null && vulkan.TryReduceImageClasses(outputs, boxesOnly ? boxHeadOptions! : decodeOptions);
+                    vulkan.DownloadFrameOutputs(outputs, outputPool, reduced);
+                }
                 else device.MaterializeOutputs(outputs);
                 return outputs;
             }
@@ -373,15 +378,23 @@ public sealed class YoloDetector : IDisposable
             CheckPredictionState();
             int tw = model.InputShape.ElementAtOrDefault(3) > 0 ? model.InputShape[3] : options.Width;
             int th = model.InputShape.ElementAtOrDefault(2) > 0 ? model.InputShape[2] : options.Height;
-            var (input, transform) = ImagePreprocessor.Letterbox(pixels, width, height, tw, th, bgr, rowStride, imageInput, ref imageColumns);
-            imageInput = input;
             try
             {
                 bool boxesOnly = !decodeMasks && boxHeadOptions is not null;
-                var outputs = RunInference(input, borrowOutputs: true, boxesOnly);
+                Letterbox transform;
+                Tensor[] outputs;
+                bool reduced;
+                if (backend is not VulkanBackend vulkan || !vulkan.TryReplayImage(pixels, width, height, tw, th, bgr, rowStride,
+                    ref imageColumns, tensorPool, boxesOnly, out transform, out outputs, out reduced))
+                {
+                    var prepared = ImagePreprocessor.Letterbox(pixels, width, height, tw, th, bgr, rowStride, imageInput, ref imageColumns);
+                    imageInput = prepared.Input;
+                    transform = prepared.Transform;
+                    outputs = RunInference(imageInput, out reduced, borrowOutputs: true, boxesOnly);
+                }
                 var effective = boxesOnly ? boxHeadOptions! : decodeOptions;
                 if (confidence != effective.Confidence) effective = effective with { Confidence = confidence };
-                return VisionDecoder.Decode(outputs, transform, effective, decodeMasks);
+                return VisionDecoder.DecodeImage(outputs, transform, effective, decodeMasks, reduced);
             }
             finally { tensorPool.ReturnAll(); }
         }
@@ -459,22 +472,36 @@ public static partial class ImagePreprocessor
         return Letterbox(pixels, width, height, targetWidth, targetHeight, bgr, rowStride, null, ref columns);
     }
 
-    internal static unsafe (Tensor Input, Letterbox Transform) Letterbox(ReadOnlySpan<byte> pixels, int width, int height, int targetWidth, int targetHeight,
-                                                                         bool bgr, int rowStride, Tensor? reuse, ref ColumnMap? cachedColumns)
+    internal static (Tensor Input, Letterbox Transform) Letterbox(ReadOnlySpan<byte> pixels, int width, int height, int targetWidth, int targetHeight,
+                                                                  bool bgr, int rowStride, Tensor? reuse, ref ColumnMap? cachedColumns)
+    {
+        rowStride = ValidatePixels(pixels, width, height, targetWidth, targetHeight, rowStride);
+        var input = reuse is { Shape: [1, 3, var h, var w] } && h == targetHeight && w == targetWidth
+            ? reuse : new Tensor(GC.AllocateUninitializedArray<float>(checked(3 * targetWidth * targetHeight)), 1, 3, targetHeight, targetWidth);
+        var transform = WriteLetterbox(pixels, width, height, targetWidth, targetHeight, bgr, rowStride, input.Data, ref cachedColumns);
+        return (input, transform);
+    }
+
+    internal static int ValidatePixels(ReadOnlySpan<byte> pixels, int width, int height, int targetWidth, int targetHeight, int rowStride)
     {
         if (width <= 0 || height <= 0 || targetWidth <= 0 || targetHeight <= 0) throw new ArgumentException("Image dimensions must be positive.");
         rowStride = rowStride == 0 ? checked(width * 3) : rowStride;
         if (rowStride < checked(width * 3) || pixels.Length < checked((height - 1) * rowStride + width * 3)) throw new ArgumentException("Image buffer too short.");
+        return rowStride;
+    }
+
+    // 已验证的像素区可直接写入连续的 NCHW 主机张量或当前重放计划的映射上传区。
+    internal static unsafe Letterbox WriteLetterbox(ReadOnlySpan<byte> pixels, int width, int height, int targetWidth, int targetHeight,
+                                                     bool bgr, int rowStride, Span<float> output, ref ColumnMap? cachedColumns)
+    {
         float gain = MathF.Min((float)targetWidth / width, (float)targetHeight / height);
         int rw = Math.Clamp((int)MathF.Round(width * gain), 1, targetWidth), rh = Math.Clamp((int)MathF.Round(height * gain), 1, targetHeight);
         int px = (targetWidth - rw) / 2, py = (targetHeight - rh) / 2, plane = checked(targetWidth * targetHeight);
-        var input = reuse is { Shape: [1, 3, var h, var w] } && h == targetHeight && w == targetWidth
-            ? reuse : new Tensor(GC.AllocateUninitializedArray<float>(checked(3 * plane)), 1, 3, targetHeight, targetWidth);
-        float[] output = input.Data;
+        if (output.Length != checked(3 * plane)) throw new ArgumentException("Invalid image destination length.");
         // The resize writes every interior pixel. Only the padding needs to be filled.
         for (int channel = 0; channel < 3; channel++)
         {
-            var pixelsInPlane = output.AsSpan(channel * plane, plane);
+            var pixelsInPlane = output.Slice(channel * plane, plane);
             pixelsInPlane[..(py * targetWidth)].Fill(114f / 255f);
             pixelsInPlane[((py + rh) * targetWidth)..].Fill(114f / 255f);
             if (rw == targetWidth) continue;
@@ -519,7 +546,7 @@ public static partial class ImagePreprocessor
             }
             if ((long)rw * rh >= 32768) Parallel.For(0, rh, Row); else for (int y = 0; y < rh; y++) Row(y);
         }
-        return (input, new(width, height, targetWidth, targetHeight, (float)rw / width, (float)rh / height, px, py));
+        return new(width, height, targetWidth, targetHeight, (float)rw / width, (float)rh / height, px, py);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -549,11 +576,12 @@ public static class DetectionDecoder
     /// <param name="transform">预处理记录的缩放、填边和原图尺寸。</param>
     /// <param name="options">推理和解码配置；null 使用默认配置。</param>
     /// <param name="extraFields">端到端输出每行在检测框字段之后的附加字段数。</param>
+    /// <param name="reduced">图片接口是否已为每个锚点选出最佳类别并保留中心坐标和宽高。</param>
     /// <returns>检测框与对应输出锚点编号的列表。</returns>
     /// <exception cref="ArgumentException">变换、候选配置、类别数量或输出布局不合法，或自动布局存在歧义。</exception>
     /// <exception cref="NotSupportedException">输出不是批量为 1 的三维张量。</exception>
     /// <exception cref="OverflowException">端到端类别编号超出 Int32 范围。</exception>
-    internal static IReadOnlyList<(Detection Box, int Anchor)> DecodeIndexed(Tensor output, Letterbox transform, DetectorOptions? options = null, int extraFields = 0)
+    internal static IReadOnlyList<(Detection Box, int Anchor)> DecodeIndexed(Tensor output, Letterbox transform, DetectorOptions? options = null, int extraFields = 0, bool reduced = false)
     {
         options ??= new();
         if (transform.SourceWidth <= 0 || transform.SourceHeight <= 0 || transform.TargetWidth <= 0 || transform.TargetHeight <= 0 || !float.IsFinite(transform.ScaleX) || !float.IsFinite(transform.ScaleY) || transform.ScaleX <= 0 || transform.ScaleY <= 0 || options.MaxDetections <= 0 || options.MaxCandidates <= 0 || options.ClassCount < 0) throw new ArgumentException("Invalid decode transform/options.");
@@ -574,7 +602,7 @@ public static class DetectionDecoder
         int count = channelsFirst ? output.Shape[2] : output.Shape[1], fields = channelsFirst ? output.Shape[1] : output.Shape[2];
         if (fields < 5 || end2end && fields != 6L + extraFields) throw new ArgumentException("Invalid detection output.");
         var candidates = new List<(Detection Box, int Anchor)>();
-        int classFields = options.ClassCount > 0 ? 4 + options.ClassCount : fields;
+        int classFields = reduced ? 6 : options.ClassCount > 0 ? 4 + options.ClassCount : fields;
         if (!end2end && (classFields < 5 || classFields > fields)) throw new ArgumentException("ClassCount does not match output.");
         float[] data = output.Data;
         float At(int a, int c) => data[channelsFirst ? c * count + a : a * fields + c];
@@ -590,12 +618,20 @@ public static class DetectionDecoder
         }
 
         int anchor = 0;
-        if (channelsFirst && Vector.IsHardwareAccelerated && classFields > 5)
+        if (channelsFirst && !reduced && Vector.IsHardwareAccelerated && classFields > 5)
         {
             int lanes = Vector<float>.Count;
             var threshold = new Vector<float>(options.Confidence);
             for (; anchor <= count - lanes; anchor += lanes)
             {
+                // 常见的多类别检测头只有少数位置过阈值。连续读取四个向量，
+                // 无候选时跳过整块的逐类别索引选择，命中时仍走原来的严格比较。
+                if (classFields >= 20 && options.Confidence > 0 && anchor % (4 * lanes) == 0 &&
+                    anchor <= count - 4 * lanes && BelowThreshold(data, anchor, count, classFields, threshold))
+                {
+                    anchor += 3 * lanes;
+                    continue;
+                }
                 var confidence = new Vector<float>(float.NegativeInfinity);
                 var classes = Vector<int>.Zero;
                 for (int c = 4; c < classFields; c++)
@@ -615,9 +651,10 @@ public static class DetectionDecoder
         {
             int cls = 0;
             float confidence;
-            if (end2end)
+            if (end2end || reduced)
             {
                 confidence = At(anchor, 4);
+                if (reduced && confidence < options.Confidence) continue;
                 float cv = At(anchor, 5);
                 if (!float.IsFinite(cv) || cv < 0 || cv != MathF.Truncate(cv)) continue;
                 cls = checked((int)cv);
@@ -657,6 +694,22 @@ public static class DetectionDecoder
             float x2 = Math.Clamp((d.X + d.Width - transform.PadX) / transform.ScaleX, 0, transform.SourceWidth), y2 = Math.Clamp((d.Y + d.Height - transform.PadY) / transform.ScaleY, 0, transform.SourceHeight);
             return (Box: d with { X = x1, Y = y1, Width = x2 - x1, Height = y2 - y1 }, item.Anchor);
         }).Where(d => d.Box.Width > 0 && d.Box.Height > 0).ToArray();
+    }
+
+    private static bool BelowThreshold(float[] scores, int anchor, int count, int fields, Vector<float> threshold)
+    {
+        int lanes = Vector<float>.Count;
+        var hits = Vector<int>.Zero;
+        for (int c = 4; c < fields; c++)
+        {
+            int p = c * count + anchor;
+            var a = Vector.GreaterThanOrEqual(new Vector<float>(scores, p), threshold);
+            var b = Vector.GreaterThanOrEqual(new Vector<float>(scores, p + lanes), threshold);
+            var x = Vector.GreaterThanOrEqual(new Vector<float>(scores, p + 2 * lanes), threshold);
+            var y = Vector.GreaterThanOrEqual(new Vector<float>(scores, p + 3 * lanes), threshold);
+            hits |= (a | b) | (x | y);
+        }
+        return hits == Vector<int>.Zero;
     }
     /// <summary>计算两个左上角坐标和宽高形式检测框的交并比。</summary>
     /// <param name="a">第一个原图或模型坐标检测框。</param>

@@ -16,6 +16,8 @@ internal sealed partial class PtModel : IModel
     private readonly int[][] from;
     /// <summary>每个中间层输出的后续使用次数，用于及时回收临时张量。</summary>
     private readonly int[] uses;
+    // 单一消费者的通道拼接可以直接送入下一层的 cv1，保留输入通道的累加顺序。
+    private readonly bool[] concatIntoStem;
     /// <summary>同一会话串行推理时复用的路由结果槽；每帧结束清除张量引用。</summary>
     private readonly object?[] routedValues;
     /// <summary>逐帧恢复的引用计数工作区。</summary>
@@ -26,6 +28,8 @@ internal sealed partial class PtModel : IModel
     private readonly object?[] retainedValues;
     /// <summary>加载时折叠 BN 或融合 Rep 分支后的常量卷积权重与偏置。</summary>
     private readonly Dictionary<PyObject, (Tensor Weight, Tensor Bias)> fused = [];
+    private readonly Dictionary<PyObject, ConvGeometry> convolutionGeometry = [];
+    private readonly record struct ConvGeometry(int[] Stride, int[] Pads, int[] Dilation, int Groups);
     /// <summary>PT 模型接受的 NCHW RGB 输入模板，空间尺寸由运行时决定。</summary>
     /// <value>PT 模型接受的 NCHW RGB 输入模板，空间尺寸由运行时决定。</value>
     public int[] InputShape => trainedImageSize > 0 ? [1, 3, trainedImageSize, trainedImageSize] : [1, 3, -1, -1];
@@ -94,6 +98,12 @@ internal sealed partial class PtModel : IModel
             from[i][j] = idx; if (idx >= 0) uses[idx]++;
         }
         routedValues = new object?[layers.Length]; remainingUses = new int[layers.Length]; retainedValues = new object?[layers.Length + 1];
+        concatIntoStem = new bool[layers.Length];
+        if (trace is null && ops.Backend is CpuBackend && CpuPointwise.ConcatEnabled && CpuPointwise.Supported)
+            for (int i = 0; i + 1 < layers.Length; i++)
+                concatIntoStem[i] = uses[i] == 1 && from[i].Length > 1 && layers[i].Type.Name == "Concat" && layers[i].Int("d", 1) == 1 &&
+                    from[i + 1].Length == 1 && from[i + 1][0] == i &&
+                    layers[i + 1].Type.Name is "C2f" or "C3k2" or "C2fCIB" or "C2fPSA" or "RepNCSPELAN4" or "ELAN1";
         routedArguments = from.Select(route => route.Length > 1 ? new object[route.Length] : Array.Empty<object>()).ToArray();
         Names = trainingState is null ? ModelInfo.ReadNames(model.Get("names")) : trainingState.Manifest.ClassNames.Select((name, index) => (name, index)).ToDictionary(p => p.index, p => p.name);
         ClassCount = layers[^1].Int("nc", ModelInfo.LabelClassCount(Names));
@@ -203,9 +213,15 @@ internal sealed partial class PtModel : IModel
                 long started = trace is not null ? System.Diagnostics.Stopwatch.GetTimestamp() : 0;
                 if (extractingFeatures && i == layers.Length - 1)
                     return ((object[])argument).Cast<Tensor>().ToArray();
-                result = boxesOnly && i == layers.Length - 1
-                    ? Detect(layers[i], ((object[])argument).Cast<Tensor>().ToArray())
-                    : Forward(layers[i], argument);
+                if (concatIntoStem[i])
+                    result = CConcat(layers[i + 1], "cv1", ((object[])argument).Cast<Tensor>().ToArray());
+                else if (i > 0 && concatIntoStem[i - 1])
+                    result = layers[i].Type.Name is "RepNCSPELAN4" or "ELAN1"
+                        ? ElanBlock(layers[i], (Tensor)argument) : C2fBlock(layers[i], (Tensor)argument);
+                else
+                    result = boxesOnly && i == layers.Length - 1
+                        ? Detect(layers[i], ((object[])argument).Cast<Tensor>().ToArray())
+                        : Forward(layers[i], argument);
                 values[i] = result;
                 if (trace is not null && ops.Backend is IDeviceBackend device) device.Flush();
                 trace?.Invoke(new(i.ToString(), layers[i].Type.Name, System.Diagnostics.Stopwatch.GetElapsedTime(started).TotalMilliseconds));
@@ -257,8 +273,8 @@ internal sealed partial class PtModel : IModel
             var conv = module.Child("conv");
             if (conv.Get("padding_mode") is null or "zeros")
             {
-                int[] pads = conv.Pair("padding", 0);
-                return ops.ConvConcat(inputs, parameters.Weight, parameters.Bias, conv.Pair("stride"), [pads[0], pads[1], pads[0], pads[1]], conv.Pair("dilation"), conv.Int("groups", 1), activation == "SiLU");
+                var geometry = Geometry(conv);
+                return ops.ConvConcat(inputs, parameters.Weight, parameters.Bias, geometry.Stride, geometry.Pads, geometry.Dilation, geometry.Groups, activation == "SiLU");
             }
         }
         return C(m, key, TensorOps.Concat(inputs, 1));
@@ -321,23 +337,7 @@ internal sealed partial class PtModel : IModel
             case "C3k2":
             case "C2fCIB":
             case "C2fPSA":
-                var stem = C(p, "cv1", X());
-                int half = stem.Shape[1] / 2;
-                if (half * 2 != stem.Shape[1]) throw new ArgumentException("Split sizes mismatch.");
-                var blocks = p.Child("m").Children;
-                var ys = new Tensor[1 + blocks.Length];
-                // The first two concat inputs are the two halves in their original order.
-                ys[0] = stem;
-                if (blocks.Length > 0)
-                {
-                    var branch = TensorOps.SliceAxis(stem, 1, half, half);
-                    for (int i = 0; i < blocks.Length; i++)
-                    {
-                        branch = RunBranch(blocks[i], branch);
-                        ys[i + 1] = branch;
-                    }
-                }
-                return CConcat(p, "cv2", ys);
+                return C2fBlock(p, C(p, "cv1", X()));
             case "C3": case "C3k": case "RepCSP": case "RepNCSP": return CConcat(p, "cv3", [C(p, "m", C(p, "cv1", X())), C(p, "cv2", X())]);
             case "SPPF":
                 var sp = new List<Tensor> { C(p, "cv1", X()) }; for (int i = 0; i < p.Int("n", 3); i++) sp.Add(C(p, "m", sp[^1]));
@@ -345,7 +345,7 @@ internal sealed partial class PtModel : IModel
             case "SPP": var first = C(p, "cv1", X()); return CConcat(p, "cv2", new[] { first }.Concat(p.Child("m").Children.Select(m => F(m, first))).ToArray());
             case "SPPELAN": var elan = new List<Tensor> { C(p, "cv1", X()) }; foreach (string key in new[] { "cv2", "cv3", "cv4" }) elan.Add(C(p, key, elan[^1])); return CConcat(p, "cv5", elan);
             case "Concat": return TensorOps.Concat(((object[])input).Cast<Tensor>().ToArray(), p.Int("d", 1));
-            case "RepNCSPELAN4": case "ELAN1": var re = Chunk(C(p, "cv1", X())).ToList(); re.Add(C(p, "cv2", re[^1])); re.Add(C(p, "cv3", re[^1])); return CConcat(p, "cv4", re);
+            case "RepNCSPELAN4": case "ELAN1": return ElanBlock(p, C(p, "cv1", X()));
             case "AConv": return C(p, "cv1", TensorOps.Pool(X(), [2, 2], [1, 1], [0, 0, 0, 0], true));
             case "ADown": var ad = Chunk(TensorOps.Pool(X(), [2, 2], [1, 1], [0, 0, 0, 0], true)); return TensorOps.Concat([C(p, "cv1", ad[0]), C(p, "cv2", TensorOps.Pool(ad[1], [3, 3], [2, 2], [1, 1, 1, 1]))], 1);
             case "RepConv":
@@ -428,6 +428,46 @@ internal sealed partial class PtModel : IModel
             default: throw new NotSupportedException(p.Type.Name);
         }
     }
+    private Tensor ElanBlock(PyObject p, Tensor stem)
+    {
+        int half = stem.Shape[1] / 2;
+        if (half * 2 != stem.Shape[1]) throw new ArgumentException("Split sizes mismatch.");
+        // cv4 的前两段正好是完整的 cv1。仅第二段需要单独送入后续分支。
+        var second = RunBranch(p.Child("cv2"), TensorOps.SliceAxis(stem, 1, half, half));
+        var third = RunBranch(p.Child("cv3"), second);
+        return CConcat(p, "cv4", [stem, second, third]);
+    }
+
+    private Tensor C2fBlock(PyObject p, Tensor stem)
+    {
+        int half = stem.Shape[1] / 2;
+        if (half * 2 != stem.Shape[1]) throw new ArgumentException("Split sizes mismatch.");
+        var blocks = p.Child("m").Children;
+        var ys = new Tensor[1 + blocks.Length];
+        // The first two concat inputs are the two halves in their original order.
+        ys[0] = stem;
+        if (blocks.Length > 0)
+        {
+            var branch = TensorOps.SliceAxis(stem, 1, half, half);
+            for (int i = 0; i < blocks.Length; i++)
+            {
+                branch = RunBranch(blocks[i], branch);
+                ys[i + 1] = branch;
+            }
+        }
+        return CConcat(p, "cv2", ys);
+    }
+
+    // 几何参数只依赖模块定义。首次执行后复用，避免每帧从 Pickle 元组重复解析并分配数组。
+    private ConvGeometry Geometry(PyObject conv)
+    {
+        if (convolutionGeometry.TryGetValue(conv, out var geometry)) return geometry;
+        int[] pads = conv.Pair("padding", 0);
+        geometry = new(conv.Pair("stride"), [pads[0], pads[1], pads[0], pads[1]], conv.Pair("dilation"), conv.Int("groups", 1));
+        convolutionGeometry.Add(conv, geometry);
+        return geometry;
+    }
+
     /// <summary>读取 Torch 卷积几何和参数，并调用后端卷积，支持预融合偏置与 SiLU。</summary>
     /// <param name="p">当前符号模块的参数与状态。</param>
     /// <param name="x">参与计算的输入张量。</param>
@@ -439,7 +479,9 @@ internal sealed partial class PtModel : IModel
     private Tensor Conv(PyObject p, Tensor x, Tensor? weight = null, Tensor? bias = null, bool silu = false)
     {
         if (p.Get("padding_mode") is not (null or "zeros")) throw new NotSupportedException("Nonzero Conv padding mode unsupported.");
-        int[] pads = p.Pair("padding", 0); return ops.Conv(x, weight ?? p.Weight("weight"), bias ?? p.Map("_parameters").GetValueOrDefault("bias") as Tensor, p.Pair("stride"), [pads[0], pads[1], pads[0], pads[1]], p.Pair("dilation"), p.Int("groups", 1), silu);
+        var geometry = Geometry(p);
+        return ops.Conv(x, weight ?? p.Weight("weight"), bias ?? p.Map("_parameters").GetValueOrDefault("bias") as Tensor,
+            geometry.Stride, geometry.Pads, geometry.Dilation, geometry.Groups, silu);
     }
     /// <summary>按 Torch 模块声明执行二维最大池化。</summary>
     /// <param name="p">当前符号模块的参数与状态。</param>
@@ -461,10 +503,15 @@ internal sealed partial class PtModel : IModel
     {
         int b = x.Shape[0], c = x.Shape[1], h = x.Shape[2], w = x.Shape[3], n = h * w, heads = p.Int("num_heads"), kd = p.Int("key_dim"), hd = p.Int("head_dim");
         var qkv = C(p, "qkv", x).Reshape(b, heads, 2 * kd + hd, n); var parts = TensorOps.Split(qkv, 2, [kd, kd, hd]);
-        var q = TensorOps.Transpose(parts[0], [0, 1, 3, 2]); var scores = ops.MatMul(q, parts[1]);
-        scores = TensorOps.Softmax(TensorOps.Scale(scores, p.Float("scale", 1f / MathF.Sqrt(kd))), -1);
-        var attended = ops.MatMul(parts[2], TensorOps.Transpose(scores, [0, 1, 3, 2])).Reshape(b, c, h, w);
-        return C(p, "proj", Add(attended, C(p, "pe", parts[2].Reshape(b, c, h, w))));
+        var q = TensorOps.Transpose(parts[0], [0, 1, 3, 2]);
+        float scale = p.Float("scale", 1f / MathF.Sqrt(kd));
+        var attended = ops.Backend is CpuBackend cpu ? CpuAttention.TryApply(cpu, q, parts[1], parts[2], scale) : null;
+        if (attended is null)
+        {
+            var scores = TensorOps.Softmax(TensorOps.Scale(ops.MatMul(q, parts[1]), scale), -1);
+            attended = ops.MatMul(parts[2], TensorOps.Transpose(scores, [0, 1, 3, 2]));
+        }
+        return C(p, "proj", Add(attended.Reshape(b, c, h, w), C(p, "pe", parts[2].Reshape(b, c, h, w))));
     }
     /// <summary>计算各特征层的边框分布与分类分支，并按步长解码和拼接检测结果。</summary>
     /// <param name="p">当前符号模块的参数与状态。</param>

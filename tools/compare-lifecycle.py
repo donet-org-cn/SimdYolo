@@ -1,8 +1,8 @@
 """Compare frozen/candidate SimdYolo lifecycle windows in serial fresh processes.
 
 The worker is pure .NET. This development controller uses only Python's standard
-library; it is never a dependency of the SimdYolo package. Each case/repeat runs
-baseline, candidate, candidate, baseline (ABBA). Output files remain available
+library and adds no dependencies to SimdYolo. Each case defaults to ABBA.
+Use --alternate-variants for ABBA then BAAB. Output files remain available
 for a separate numerical check; this tool never declares accuracy or victory.
 """
 import argparse
@@ -29,7 +29,7 @@ ENVIRONMENT_FLAGS = ["SIMDYOLO_VULKAN_CACHE", "SIMDYOLO_VULKAN_CACHE_DIR",
                      "DOTNET_ReadyToRun", "DOTNET_TieredPGO",
                      "DOTNET_TieredCompilation", "DOTNET_PROCESSOR_COUNT"]
 METRICS = ["ModelLoadMs", "FirstInferenceMs", "ReadyToFirstOutputMs", "MedianMs",
-           "MeanMs", "P95Ms", "AllocatedBytesPerFrame", "WorkingSetMiB", "PeakWorkingSetMiB",
+           "MeanMs", "P95Ms", "ThroughputFps", "AllocatedBytesPerFrame", "WorkingSetMiB", "PeakWorkingSetMiB",
            "PrivateMemoryMiB", "CpuPercent", "CpuMillisecondsPerFrame", "Gen2Collections",
            "VulkanFrameBufferCapacityMiB"]
 
@@ -144,7 +144,8 @@ def main():
     parser.add_argument("--onnx-dir", type=Path, default=ROOT / "models/onnx")
     parser.add_argument("--formats", nargs="+", choices=["pt", "onnx"], default=["pt", "onnx"])
     parser.add_argument("--backends", nargs="+", choices=["cpu", "vulkan", "metal"], default=["cpu", "metal" if sys.platform == "darwin" else "vulkan"])
-    parser.add_argument("--repeats", type=int, default=2, help="ABBA blocks per model/format/backend; each block has two windows per variant")
+    parser.add_argument("--repeats", type=int, default=2, help="Four-window blocks per model/format/backend, two windows per variant")
+    parser.add_argument("--alternate-variants", action="store_true", help="Start even-numbered repeats with the candidate (ABBA then BAAB)")
     parser.add_argument("--duration", type=float, default=3)
     parser.add_argument("--warmup", type=int, default=30, help="Total premeasurement frames, including the measured first frame")
     parser.add_argument("--size", type=int, default=640)
@@ -194,9 +195,11 @@ def main():
                 cases.append((model, fmt, backend, path))
     if len(set(args.models)) != len(args.models) or len(set(args.formats)) != len(args.formats) or len(set(args.backends)) != len(args.backends):
         parser.error("Repeated models, formats or backends would duplicate windows")
+    first = ["baseline", "candidate", "candidate", "baseline"]
+    second = ["candidate", "baseline", "baseline", "candidate"] if args.alternate_variants else first
     if args.dry_run:
         print(json.dumps({"Cases": len(cases), "Windows": len(cases) * args.repeats * 4,
-                          "Order": ["baseline", "candidate", "candidate", "baseline"],
+                          "Order": first, "EvenRepeatOrder": second,
                           "WarmupFrames": args.warmup, "Size": args.size, "Threads": args.threads,
                           "CacheMode": args.cache_mode}, indent=2))
         return
@@ -224,7 +227,8 @@ def main():
         if variant_info[variant]["SourceDllSha256"] != variant_info[variant]["SnapshotDllSha256"]:
             raise RuntimeError("Library changed while preparing isolated host")
     sources = [ROOT / "tools/LifecycleBenchmark/Program.cs", ROOT / "tools/LifecycleBenchmark/LifecycleBenchmark.csproj", Path(__file__).resolve()]
-    report = {"Status": "running", "StartedUtc": batch, "Order": "ABBA for each case/repeat; case order reverses on alternating repeats",
+    order = "Alternating ABBA and BAAB" if args.alternate_variants else "ABBA for each case/repeat"
+    report = {"Status": "running", "StartedUtc": batch, "Order": order + ", case order reverses on alternating repeats",
               "Variants": variant_info, "Hardware": hardware(), "Input": str(args.input.resolve()), "InputSha256": sha256(args.input.resolve()),
               "Models": [{"Path": str(path), "Sha256": sha256(path)} for path in dict.fromkeys(case[3] for case in cases)],
               "ToolSources": [{"Path": str(path.relative_to(ROOT)), "Sha256": sha256(path)} for path in sources],
@@ -239,6 +243,7 @@ def main():
                   "ProcessTotalMs": "Controller wall time for the complete worker, including dotnet startup, warmup, steady window, output/hashes/JSON and disposal; this is not process-to-first-output latency.",
                   "AllocatedBytesPerFrame": "Precise total managed allocation over the steady loop minus measured telemetry-list growth, divided by frames; input/model preparation and output writing are outside this interval.",
                   "CpuPercent": "Process CPU seconds / steady wall seconds / worker Environment.ProcessorCount * 100; includes managed controller-loop work in the worker.",
+                  "ThroughputFps": "Completed frames divided by elapsed seconds in the steady window, including slow frames.",
                   "CpuMillisecondsPerFrame": "Process user and kernel CPU time summed across threads during the steady window, divided by completed frames.",
                   "WorkingSetMiB": "Resident process memory sampled at steady-window end. PeakWorkingSetMiB also covers startup and warmup. Neither measures GPU VRAM.",
                   "PrivateMemoryMiB": "Process private bytes sampled at steady-window end, including private nonresident committed memory.",
@@ -252,7 +257,7 @@ def main():
         for repeat in range(args.repeats):
             ordered = cases if repeat % 2 == 0 else list(reversed(cases))
             for model, fmt, backend, path in ordered:
-                for position, variant in enumerate(["baseline", "candidate", "candidate", "baseline"]):
+                for position, variant in enumerate(first if repeat % 2 == 0 else second):
                     sequence += 1
                     prefix = directory / f"{sequence:04}-{model}-{fmt}-{backend}-{variant}"
                     environment = os.environ.copy()
@@ -285,6 +290,7 @@ def main():
                     record = json.loads(Path(str(prefix) + ".json").read_text(encoding="utf-8-sig"))
                     if record["FallbackReason"] is not None:
                         raise RuntimeError("Worker fell back to another backend")
+                    record["ThroughputFps"] = record["Frames"] / record["Seconds"]
                     record.update({"Variant": variant, "Repeat": repeat + 1, "AbbaPosition": position + 1,
                                    "Sequence": sequence, "Format": fmt, "ProcessTotalMs": process_ms,
                                    "DllSha256": variant_info[variant]["SnapshotDllSha256"], "CacheBefore": before,

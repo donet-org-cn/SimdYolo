@@ -149,6 +149,8 @@ ONNX `MaxPool` 和 PyTorch `MaxPool2d` 支持 `ceil_mode`，尾部窗口只取�
 
 CPU SiLU 的常见有限值采用 FP32 范围缩减和多项式近似，在 AVX2/FMA 上执行；NaN、极值和不满足硬件条件时保留原实现，没有截断输入或量化。可用 `SIMDYOLO_CPU_FAST_ACTIVATION=0` 关闭。数值精度以原版输出对照记录为准。
 
+CPU 的 F(2,3) 和 F(4,3) Winograd 变换直接生成当前内核使用的权重排列。常量权重按需缓存，在动态尺寸切换到另一种分块时才生成相应布局。小矩阵批量乘法在并行度充足时让同一线程处理相邻列，减少跨线程写入同一缓存行。YOLOv9 的 ELAN 模块直接复用前两段连续通道，单消费者通道拼接在符合条件时直接送入下一层的 1×1 卷积。
+
 1×1 卷积在计算块内融合 bias / SiLU。适用的 batch=1、固定权重通道 Concat→1×1 Conv 直接从各输入打包 GEMM 计算块，避免分配和复制完整的拼接张量；其他形状、设备和可变权重使用普通 Concat/Conv 路径。`.pt` 的 C2f/C3/SPPF 等模块及 ONNX 单使用方模式均可使用该优化。
 
 `Tensor.Shape` 被调用方改成与存储不一致的尺寸时，会在 unsafe SIMD / GPU 入口前拒绝。CPU 输出通过所有权转移发布，重复输出别名各自复制；CPU/GPU 嵌套会话结束后恢复外层的张量池和设备作用域。
@@ -156,6 +158,10 @@ CPU SiLU 的常见有限值采用 FP32 范围缩减和多项式近似，在 AVX2
 `.pt` 加载时融合 Conv/BN、RepConv 和 RepVGGDW，检测头融合 DFL/坐标解码，v10 使用堆式 TopK。ONNX 加载时消除死节点、折叠常量，并在匹配且不破坏其他输出/使用方时融合 Conv/BN、卷积分支、SiLU、DFL、Sigmoid/Concat 和 CPU Concat/1×1 Conv。按输入形状缓存最多 8 组 shape/anchor 计算计划，数据依赖的形状仍逐次计算。连续 Slice 可在设备上执行，减少 YOLO 通道切片触发的 CPU 回读；TopK 使用堆选择，连续末轴 ReduceMax 使用 SIMD。
 
 Vulkan 使用 F2/F4 Winograd、低通道卷积和多种列宽的分块内核，在首次遇到适用形状时用 GPU timestamp 选择卷积内核；无 timestamp 支持时使用计时回退。固定权重驻留设备，中间张量保留在复用的显存块中，多个算子记录到同一命令缓冲区。depthwise、转置卷积、池化、上采样、广播、转置、Slice、Softmax、检测/关键点解码均有设备路径；分割的 2×2 转置卷积使用矩阵计算和像素重排。多个公开输出共用一次批量读回，读回内存优先选择 HOST_CACHED。Metal 保留运行时 MSL、共享内存和固定权重缓存；没有 Metal 提速或正确性的硬件实测结论。
+
+YOLO26 的注意力层在支持 AVX 和 FMA 的 CPU 上可按 16 个查询分块处理，复用每个线程的分数和权重缓冲区，避免为每个头保存完整的方阵。PT 和 ONNX 均保留通用实现。ONNX 只合并匹配的单消费者子图，公开中间结果或开启逐层计时时保留原节点。输入形状不适合分块时按原算子执行。
+
+Vulkan 对长度 64 至 1024 的连续 Softmax 行并行计算最大值和指数，按原顺序累加分母。多段排序且 K 在 64 至 512 之间时，TopK 以并行归并代替逐个取出候选，保留同分规则和原索引。其他形状继续使用通用路径。
 
 同一帧中，多个卷积可复用共享输入的 Winograd 变换；缓存区分设备存储偏移、形状和变换块，结束帧时清空，后续帧重新计算。
 
@@ -165,7 +171,9 @@ ONNX 的末轴 ReduceMax 和 GatherElements 有 Vulkan 路径；YOLOv10 和 YOLO
 
 Vulkan 默认将驱动 pipeline cache 和形状选核结果保存到系统临时目录的 `SimdYolo/VulkanCache`，可用 `SIMDYOLO_VULKAN_CACHE_DIR` 指定目录，或以 `SIMDYOLO_VULKAN_CACHE=0` 禁用。缓存绑定设备/驱动标识，选核记录还绑定嵌入着色器哈希及路由选项；损坏、不兼容或无法读写时继续使用未缓存路径。缓存命中不代表新形状已编译/选核，首次遇到新形状仍须预热。会话释放时保存新增结果；`PipelineCacheLoaded` / `CachedConvolutionShapes` 可观察恢复状态。
 
-固定形状、全设备执行的图可在预热后重放已记录的命令缓冲区，减少 C# / 驱动逐帧记录开销；每帧仍上传实际输入、回读全部输出并返回独立主机数组。第一次权重上传、CPU 数据依赖处理、其他动态上传或中途同步会阻止捕获；输入形状变化时重新记录。`ReplayedFrames` 表示实际重放帧数，`LayerCompleted` 和 GPU profiling 会禁用该路径；诊断时也可设置 `SIMDYOLO_VULKAN_REPLAY=0`。它不保证所有模型都重放，也不缓存预测结果。
+固定形状、全设备执行的图可在预热后重放已记录的命令缓冲区，减少 C# 和驱动逐帧记录开销。每帧都处理实际输入。图片接口重放时，缩放和填边直接写入当前帧的映射上传区。`PredictRaw` 仍回读完整输出并返回独立主机数组。第一次权重上传、CPU 数据依赖处理、其他动态上传或中途同步会阻止捕获。输入形状、图片与原始张量模式或只取框分支变化时重新记录。`ReplayedFrames` 表示实际重放帧数。`LayerCompleted` 和 GPU profiling 会禁用重放，诊断时也可设置 `SIMDYOLO_VULKAN_REPLAY=0`。
+
+对 YOLOv8、YOLOv9、YOLO11 等普通多类别检测头，图片接口只需要每个锚点的最大类别分数及其类别。Vulkan 在确认首维批量为 1、通道优先布局和字段数匹配后，可在设备端选出最佳类别。以 80 类、8,400 个锚点为例，普通检测头回读量从 2,822,400 字节降到 201,600 字节。分割系数和姿态附加字段保留原锚点顺序。主机继续执行阈值筛选和 NMS，同分优先选择类别编号较小者。CPU 路径用 SIMD 跳过整块均未达到阈值的候选。端到端模型继续按其原有规则处理。
 
 Vulkan 需要 64 位进程和系统 Vulkan 驱动，Metal 需要 64 位 macOS。Vulkan 优先选择有 compute queue 的独立显卡，再考虑核显、虚拟设备等，同类型保留驱动枚举顺序。默认使用 CPU；显式选择 Vulkan/Metal 时失败会报错，`Auto` 初始化失败会回退 CPU，并通过 `FallbackReason` 提供原因。运行中 GPU 出错会报错。会话串行执行推理，建议复用会话并提前预热；不要每帧重新加载模型。
 
@@ -174,9 +182,12 @@ Vulkan 在需要 CPU 结果时才提交并等待；普通推理不逐算子同�
 0.5 缓存专项在 v8n / 640×640 上测得：空应用缓存首帧 5.373 秒，恢复已知应用缓存后 0.310 秒，同结构 ONNX 为 0.388 秒，恢复 12 个选核结果。未清空系统/驱动 shader cache，不能视为完全冷启动或与 0.4 的代码纯收益比较。0.5 当时正式矩阵的 32 个 Vulkan 窗口均命中应用缓存，首次推理为 1.022–1.906 秒；CPU 两种格式为 0.239–0.354 秒，均不含模型构造/加载。新设备、驱动或形状仍可能需要昂贵编译/选核，稳态耗时不能当作启动耗时。[缓存专项](../artifacts/validation/0.5.0/pipeline-cache-final.json)。
 
 ```powershell
-.\tools\benchmark.ps1 -ModelDirectory .cache/models -Iterations 10
-dotnet run --project src/SimdYolo.Cli -c Release -- profile .cache/models/yolov8n.pt vulkan 640
+.\tools\benchmark.ps1 -Models yolo26n -Format pt -Warmup 45 -Iterations 60 -Threads 8 -Output .cache/yolo26-pt.json
+.\tools\benchmark.ps1 -Models yolo26n -Format onnx -Warmup 45 -Iterations 60 -Threads 8 -Output .cache/yolo26-onnx.json
+dotnet run --project src/SimdYolo.Cli -c Release -- profile models/pt/yolo26n.pt vulkan 640
 ```
+
+快速基准默认测 YOLOv8n、YOLOv9t、YOLOv10n、YOLO11n 和 YOLO26n。按格式从 `models/pt` 或 `models/onnx` 读取模型，支持 `-ModelDirectory` 指定目录。默认依次测 CPU 和 Vulkan，只有 CPU 时加 `-Backends cpu`。该脚本使用值为 0.5 的 FP32 张量测 `PredictRaw`，持续帧率看 `ThroughputFps`。测量图片接口时使用 [LifecycleBenchmark](../tools/LifecycleBenchmark/README.md) 的 `--rgb-size` 参数。实测见 [全模型端到端对比](../artifacts/all-model-performance-2026-12-12.md) 和 [前一轮 YOLO26n 性能报告](../artifacts/inference-performance-2026-12-12.md)。
 
 与 Python + PyTorch 做同机速度对比：
 

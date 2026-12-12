@@ -29,7 +29,8 @@ void main() {
         C(i)=y;
     } else if(operation<20) {
         uint t=i, ai=0, bi=0;
-        for(int j=3;j>=0;j--) { uint coord=t%P(1+j); t/=P(1+j); ai+=coord*P(5+j); bi+=coord*P(9+j); }
+        if(P(13)==1) { ai=i; bi=i; }
+        else for(int j=3;j>=0;j--) { uint coord=t%P(1+j); t/=P(1+j); ai+=coord*P(5+j); bi+=coord*P(9+j); }
         float x=A(ai), y=B(bi), result=0;
         if(operation==10) result=x+y;
         if(operation==11) result=x-y;
@@ -138,6 +139,20 @@ void main() {
             src+=coordinate*P(5+dimension);
         }
         C(i)=A(src);
+    } else if(operation==39) {
+        // Image-only channels-first head. Reduce in class order, before the
+        // host copy. Leave centers, sizes, anchors and any extra fields intact.
+        uint n=P(0), classes=P(1);
+        float best=uintBitsToFloat(0xff800000u);
+        uint winner=0;
+        for(uint k=0;k<classes;k++) {
+            float score=A((4+k)*n+i);
+            if(score>best) { best=score; winner=k; }
+        }
+        for(uint j=0;j<4;j++) C(j*n+i)=A(j*n+i);
+        C(4*n+i)=best;
+        C(5*n+i)=float(winner);
+        for(uint j=0;j<P(2);j++) C((6+j)*n+i)=A((4+classes+j)*n+i);
     } else if(operation==38) {
         uint w=P(1),h=P(2),shift=P(3),row=i/w;
         uint source=((row/h)*(h>>shift)+((row%h)>>shift))*(w>>shift)+((i%w)>>shift);

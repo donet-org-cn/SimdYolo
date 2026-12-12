@@ -13,6 +13,19 @@ internal sealed partial class OnnxModel : IModel
     private readonly OnnxExecutionPlan execution;
     /// <summary>以输入形状为键的有限形状执行计划缓存。</summary>
     private readonly Dictionary<string, ShapeExecutionPlan> shapePlans = [];
+    private readonly Dictionary<OnnxNode, ConvParameters> convolutions = new(ReferenceEqualityComparer.Instance);
+    private readonly record struct ConvParameters(int[] Strides, int[] Pads, int[] Dilations, int Groups, bool Silu);
+
+    // Conv 和融合的 Concat+Conv 共享不随输入尺寸变化的属性，逐帧仍由算子验证实际张量。
+    private ConvParameters ConvolutionParameters(OnnxNode node)
+    {
+        if (convolutions.TryGetValue(node, out var parameters)) return parameters;
+        if (node.Text("auto_pad", "NOTSET") != "NOTSET") throw new NotSupportedException("Conv auto_pad unsupported; export explicit pads.");
+        parameters = new(node.Ints("strides", [1, 1]), node.Ints("pads", [0, 0, 0, 0]), node.Ints("dilations", [1, 1]),
+            checked((int)node.Int("group", 1)), node.Int("_silu") == 1);
+        convolutions.Add(node, parameters);
+        return parameters;
+    }
     /// <summary>图像输入维度的副本；非正静态维度按动态输入处理。</summary>
     /// <value>图像输入维度的副本；非正静态维度按动态输入处理。</value>
     public int[] InputShape => (int[])graph.InputShape.Clone();
@@ -56,6 +69,7 @@ internal sealed partial class OnnxModel : IModel
         FuseCpuZeroAdd();
         FuseSilu(graph);
         FuseConcatConv();
+        FuseCpuAttention();
         FuseDfl();
         FuseSigmoidConcat();
         FuseEndToEndHead();
@@ -63,6 +77,7 @@ internal sealed partial class OnnxModel : IModel
         foreach (var n in graph.Nodes) if (!Supported.Contains(n.Op) &&
             !(n.Op == "_Dfl" && dflPatterns.ContainsKey(n.Name)) &&
             !(n.Op == "_ConcatConv" && concatConvolutions.Contains(n.Name)) &&
+            !(n.Op == "_CpuAttention" && attentionNodes.Contains(n)) &&
             !(n.Op == "_OnnxEndToEnd" && endToEndPatterns.ContainsKey(n.Name)) &&
             !(n.Op == "_SigmoidConcat" && sigmoidConcats.ContainsKey(n.Name))) throw new NotSupportedException($"ONNX node '{n.Name}': operator '{n.Op}' unsupported.");
         execution = new OnnxExecutionPlan(graph);
@@ -162,6 +177,7 @@ internal sealed partial class OnnxModel : IModel
             case "_OnnxEndToEnd": return ExecuteEndToEndHead(n, a);
             case "_Dfl": return ExecuteDfl(n, a);
             case "_ConcatConv": return [ExecuteConcatConv(n, a)];
+            case "_CpuAttention": return One(ExecuteCpuAttention(X(), X(1), X(2), X(3)));
             case "_SigmoidConcat": return [ExecuteSigmoidConcat(n, a)];
             case "Constant":
                 if (n.Attributes.TryGetValue("value", out var v)) return One(OnnxGraph.ReadTensor(Proto.Parse(v.Byte(5)!)));
@@ -174,8 +190,8 @@ internal sealed partial class OnnxModel : IModel
                 if (n.Op == "Cast" && n.Int("to", 1) is not (1 or 6 or 7 or 9 or 10 or 11)) throw new NotSupportedException("Cast target unsupported.");
                 return One(n.Op != "Cast" ? X() : n.Int("to") switch { 6 or 7 => TensorOps.Unary(X(), MathF.Truncate), 9 => TensorOps.Unary(X(), x => x != 0 ? 1 : 0), 10 => TensorOps.Unary(X(), x => (float)(Half)x), _ => X() });
             case "Conv":
-                if (n.Text("auto_pad", "NOTSET") != "NOTSET") throw new NotSupportedException("Conv auto_pad unsupported; export explicit pads.");
-                return One(ops.Conv(X(), X(1), a.Length > 2 ? a[2] : null, n.Ints("strides", [1, 1]), n.Ints("pads", [0, 0, 0, 0]), n.Ints("dilations", [1, 1]), (int)n.Int("group", 1), n.Int("_silu") == 1));
+                var conv = ConvolutionParameters(n);
+                return One(ops.Conv(X(), X(1), a.Length > 2 ? a[2] : null, conv.Strides, conv.Pads, conv.Dilations, conv.Groups, conv.Silu));
             case "ConvTranspose":
                 if (n.Text("auto_pad", "NOTSET") != "NOTSET" || n.Attributes.ContainsKey("output_shape")) throw new NotSupportedException("ConvTranspose variant unsupported.");
                 return One(TensorOps.ConvTranspose(X(), X(1), a.Length > 2 ? a[2] : null, n.Ints("strides", [1, 1]), n.Ints("pads", [0, 0, 0, 0]), n.Ints("dilations", [1, 1]), n.Ints("output_padding", [0, 0]), (int)n.Int("group", 1)));
@@ -391,7 +407,7 @@ internal sealed partial class OnnxModel : IModel
                     result = device.DeviceSlice(result, target, ax, begin[ax]);
                 else
                 {
-                    var copy = Tensor.Temporary(target);
+                    var copy = Tensor.TemporaryUninitialized(target);
                     int inner = Tensor.Count(result.Shape[(ax + 1)..]), outer = Tensor.Count(result.Shape[..ax]);
                     int count = target[ax] * inner;
                     float[] source = result.Data, destination = copy.Data;
@@ -401,7 +417,7 @@ internal sealed partial class OnnxModel : IModel
             }
             return result;
         }
-        var y = Tensor.Temporary(shape); var stride = Tensor.Strides(x.Shape);
+        var y = Tensor.TemporaryUninitialized(shape); var stride = Tensor.Strides(x.Shape);
         for (int i = 0; i < y.Length; i++) { int t = i, src = 0; for (int d = x.Rank - 1; d >= 0; d--) { src += (begin[d] + t % shape[d] * step[d]) * stride[d]; t /= shape[d]; } y.Data[i] = x.Data[src]; }
         return y;
     }

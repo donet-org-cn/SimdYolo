@@ -24,6 +24,11 @@ internal static class CpuPtEndToEndTests
                                 Tensor actual = (Tensor)select.Invoke(null, [input, maximum, classes])!;
                                 Equal(actual, expected);
                             }
+            foreach (int maximum in new[] { 300, 512, 513 })
+            {
+                var input = Input(2, 17, 1091, 1);
+                Equal((Tensor)select.Invoke(null, [input, maximum, 17])!, Reference(input, maximum, 17));
+            }
         });
         test("CPU Pt end-to-end dispatch preserves zero-k and changing input behavior", () =>
         {

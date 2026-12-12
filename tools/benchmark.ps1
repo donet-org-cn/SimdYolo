@@ -1,14 +1,26 @@
-param([string]$ModelDirectory = '.cache', [int]$Size = 640, [int]$Iterations = 10, [string[]]$Backends = @('cpu', 'vulkan'), [string]$Output = 'artifacts/benchmarks.json')
+param(
+    [string]$ModelDirectory,
+    [int]$Size = 640,
+    [int]$Iterations = 10,
+    [string[]]$Backends = @('cpu', 'vulkan'),
+    [string]$Output = 'artifacts/benchmarks.json',
+    [string[]]$Models = @('yolov8n', 'yolov9t', 'yolov10n', 'yolo11n', 'yolo26n'),
+    [ValidateSet('pt', 'onnx')][string]$Format = 'pt',
+    [int]$Threads = 0,
+    [int]$Warmup = 10
+)
 $ErrorActionPreference = 'Stop'
 $projectRoot = Split-Path $PSScriptRoot -Parent
 Push-Location $projectRoot
 try {
-    dotnet build -c Release
+    if (!$ModelDirectory) { $ModelDirectory = Join-Path 'models' $Format }
+    dotnet build src/SimdYolo.Cli -c Release
     if ($LASTEXITCODE -ne 0) { throw 'Build failed.' }
     $records = @()
-    foreach ($model in @('yolov8n', 'yolov9t', 'yolov10n', 'yolo11n')) {
+    foreach ($model in $Models) {
+        $path = Join-Path $ModelDirectory "$model.$Format"
         foreach ($backend in $Backends) {
-            $lines = & dotnet 'src/SimdYolo.Cli/bin/Release/net10.0/SimdYolo.Cli.dll' bench (Join-Path $ModelDirectory "$model.pt") $backend $Size $Iterations
+            $lines = & dotnet 'src/SimdYolo.Cli/bin/Release/net10.0/SimdYolo.Cli.dll' bench $path $backend $Size $Iterations $Threads $Warmup
             if ($LASTEXITCODE -ne 0) { throw "Benchmark failed: $model / $backend" }
             $record = (($lines | Select-Object -Skip 1) -join [Environment]::NewLine) | ConvertFrom-Json
             $record | Add-Member -NotePropertyName Backend -NotePropertyValue $lines[0]

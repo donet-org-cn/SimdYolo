@@ -64,9 +64,10 @@ internal sealed class PyObject(PyGlobal type, object?[]? args = null)
     /// <param name="fallback">属性未声明或值缺失时使用的默认值。</param>
     /// <returns>空间参数数组；未声明时返回两个默认值。</returns>
     public int[] Pair(string key, int fallback = 1) => Get(key) switch { object?[] a => a.Select(Convert.ToInt32).ToArray(), List<object?> a => a.Select(Convert.ToInt32).ToArray(), null => [fallback, fallback], var v => [Convert.ToInt32(v), Convert.ToInt32(v)] };
-    /// <summary>按 _modules 的保存顺序返回所有符号子模块。</summary>
+    private PyObject[]? children;
+    /// <summary>反序列化完成后，按 _modules 的保存顺序复用只读子模块列表。</summary>
     /// <value>按 _modules 的保存顺序返回所有符号子模块。</value>
-    public PyObject[] Children => Map("_modules").Values.OfType<PyObject>().ToArray();
+    public PyObject[] Children => children ??= Map("_modules").Values.OfType<PyObject>().ToArray();
 }
 
 /// <summary>只解释数据的 Pickle 虚拟机；GLOBAL 和 REDUCE 保留为符号对象，不导入或执行 Python。</summary>

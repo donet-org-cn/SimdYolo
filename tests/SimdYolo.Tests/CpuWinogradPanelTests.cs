@@ -36,6 +36,24 @@ internal static class CpuWinogradPanelTests
                 Check(ops.Conv(input, weights, bias, pads: [1, 1, 1, 1], silu: true), Scalar(input, weights, bias, true));
             }
         });
+        test("CPU Winograd constant weights switch layouts across dynamic sizes and thread budgets", () =>
+        {
+            using var one = new CpuBackend(1);
+            using var many = new CpuBackend(4);
+            foreach (var (ic, oc) in new[] { (8, 20), (32, 32) })
+            {
+                var filter = Make(oc, ic, 3, 3, .47f);
+                SetConstant(filter);
+                var bias = Make(1, oc, 1, 1, -.17f).Reshape(oc);
+                // 对同一个常量依次选择 24 列、16 列和按变换坐标执行的路径。
+                foreach (var (backend, size) in new[] { (one, 32), (many, 20), (many, 9), (many, 41), (one, 32) })
+                {
+                    var input = Make(1, ic, size, size, .021f * size);
+                    var result = new TensorOps(backend).Conv(input, filter, bias, pads: [1, 1, 1, 1], silu: true);
+                    Check(result, Scalar(input, filter, bias, true));
+                }
+            }
+        });
         test("CPU Winograd panels preserve pooled public output ownership", () =>
         {
             Type poolType = typeof(Tensor).Assembly.GetType("SimdYolo.CpuTensorPool")!;

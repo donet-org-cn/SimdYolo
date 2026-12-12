@@ -50,8 +50,7 @@ internal sealed partial class OnnxModel
         Tensor[] inputs = args.Take(count).Select(tensor => tensor ?? throw new ArgumentException("Required input missing.")).ToArray();
         var weights = args[count] ?? throw new ArgumentException("Required weights missing.");
         Tensor? bias = args.Length > count + 1 ? args[count + 1] : null;
-        int[] strides = node.Ints("strides", [1, 1]), pads = node.Ints("pads", [0, 0, 0, 0]), dilations = node.Ints("dilations", [1, 1]);
-        int groups = checked((int)node.Int("group", 1)); bool silu = node.Int("_silu") == 1;
+        var (strides, pads, dilations, groups, silu) = ConvolutionParameters(node);
         // ConvConcat 在运行时确认 CPU、常量 1×1 卷积和单批量条件。
         // 其他合法形状以及 GPU 使用正常的 Concat+Conv 回退。
         if (inputs.All(tensor => tensor.Rank == 4)) return ops.ConvConcat(inputs, weights, bias, strides, pads, dilations, groups, silu);

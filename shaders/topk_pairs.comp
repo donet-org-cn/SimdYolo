@@ -1,0 +1,64 @@
+#version 450
+// Pairwise bitonic merge. Each group keeps the best 512 entries, which
+// include every possible winner when k <= 512. The input blocks are sorted.
+layout(local_size_x=128) in;
+struct Item { uint bits; uint key; };
+layout(set=0,binding=0,std430) readonly buffer Input { Item a[]; };
+layout(set=0,binding=2,std430) writeonly buffer Output { uint c[]; };
+layout(set=0,binding=3,std430) writeonly buffer Indices { float d[]; };
+layout(constant_id=0) const uint largest=1;
+layout(constant_id=1) const uint nanFirst=0;
+layout(push_constant) uniform Params { uint blocks; uint width; uint k; } p;
+struct Ranked { uint bits; uint key; uint order; };
+shared Ranked items[512];
+
+// Identical to topk_block, including NaNs and the sign of zero. Padded
+// entries have key UINT_MAX and must lose even against a last-ranked NaN.
+uint scoreOrder(uint bits) {
+    uint magnitude=bits&0x7fffffffu;
+    if(magnitude>0x7f800000u) return nanFirst==1 ? 0xffffffffu : 0;
+    if(magnitude==0) bits=0;
+    uint order=(bits&0x80000000u)!=0 ? ~bits : bits^0x80000000u;
+    return largest==1 ? order : ~order;
+}
+Ranked loadItem(uint base,uint block,uint pos) {
+    if(block>=p.blocks) return Ranked(0,0xffffffffu,0);
+    Item x=a[base+block*p.width+pos];
+    return Ranked(x.bits,x.key,x.key==0xffffffffu ? 0 : scoreOrder(x.bits));
+}
+bool better(Ranked x,Ranked y) {
+    return x.order>y.order || (x.order==y.order && x.key<y.key);
+}
+void main() {
+    uint lane=gl_LocalInvocationID.x,row=gl_WorkGroupID.y,pair=gl_WorkGroupID.x;
+    uint base=row*p.blocks*p.width, left=2*pair, right=left+1;
+    for(uint i=lane;i<512;i+=128) {
+        if(p.width==256) {
+            items[i]=i<256 ? loadItem(base,left,i) : loadItem(base,right,511-i);
+        } else {
+            // The first comparison of the 1024-way merge discards the lower half.
+            Ranked x=loadItem(base,left,i),y=loadItem(base,right,511-i);
+            items[i]=better(y,x) ? y : x;
+        }
+    }
+    barrier();
+    for(uint stride=256;stride>0;stride>>=1) {
+        for(uint index=lane;index<256;index+=128) {
+            uint i=(index & ~(stride-1))*2+(index & (stride-1)),j=i+stride;
+            Ranked x=items[i],y=items[j];
+            if(better(y,x)) { items[i]=y; items[j]=x; }
+        }
+        barrier();
+    }
+    uint pairs=(p.blocks+1)/2;
+    for(uint i=lane;i<512;i+=128) {
+        if(pairs>1) {
+            uint dst=((row*pairs+pair)*512+i)*2;
+            c[dst]=items[i].bits;
+            c[dst+1]=items[i].key;
+        } else if(i<p.k) {
+            c[row*p.k+i]=items[i].bits;
+            d[row*p.k+i]=float(items[i].key);
+        }
+    }
+}

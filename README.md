@@ -38,10 +38,10 @@ dotnet run --project examples/SimdYolo.Web -c Release
 ~~~sh
 dotnet new console -f net10.0 -o SimdYoloDemo
 cd SimdYoloDemo
-dotnet add package SimdYolo --version 0.11.7
+dotnet add package SimdYolo --version 0.11.8
 ~~~
 
-将权重保存为项目目录里的 `yolov8n.pt`，然后用下方示例替换 `Program.cs`。[下载 YOLOv8n 权重](https://media.githubusercontent.com/media/donet-org-cn/SimdYolo/v0.11.7/models/pt/yolov8n.pt)
+将权重保存为项目目录里的 `yolov8n.pt`，然后用下方示例替换 `Program.cs`。[下载 YOLOv8n 权重](https://media.githubusercontent.com/media/donet-org-cn/SimdYolo/v0.11.8/models/pt/yolov8n.pt)
 
 ~~~csharp
 using SimdYolo;
@@ -70,9 +70,27 @@ foreach (var instance in detector.Predict(rgb24, width, height))
 
 用图像库将图片解码为紧密排列的 RGB24 字节，每个像素三个字节，按 R、G、B 顺序保存为 `image.rgb`。例如原图为 640×480 时，运行 `dotnet run -- image.rgb 640 480`。将设备设为 `ComputeDevice.Vulkan` 可在支持的设备上启用 Vulkan。处理连续帧时可复用同一个 `YoloDetector`。
 
-只需要检测框时可调用 `detector.Detect(rgb24, width, height)`。微调检测头可安装 `dotnet add package SimdYolo.Training --version 0.11.7` 并准备检测数据集。 [训练指南](docs/training.md)
+只需要检测框时可调用 `detector.Detect(rgb24, width, height)`。微调检测头可安装 `dotnet add package SimdYolo.Training --version 0.11.8` 并准备检测数据集。 [训练指南](docs/training.md)
 
 ## 性能
+
+### 0.11.8 多代 YOLO 图片检测
+
+箭头表示 **NuGet 0.11.7 → 0.11.8 发布前构建**。在 i7-12700（8 线程）与 RTX 3060 上用同一张 RGB 图片测试 `Predict`，输入为 640×640、FP32，关闭 AVX-512。单帧耗时中位数和持续帧率覆盖预处理、推理、后处理及 GPU 数据传输。
+
+| 模型 | CPU ms | CPU FPS | Vulkan ms | Vulkan FPS |
+| --- | ---: | ---: | ---: | ---: |
+| YOLOv8n PT | 30.47 → 29.23 | 32.8 → 33.5 | 4.33 → 3.08 | 215.1 → 297.2 |
+| YOLOv9t PT | 34.45 → 35.16 | 27.7 → 27.9 | 6.03 → 4.23 | 161.1 → 226.3 |
+| YOLOv10n PT | 26.30 → 25.14 | 36.9 → 40.2 | 3.90 → 3.22 | 244.8 → 282.8 |
+| YOLO11n PT | 26.32 → 26.84 | 37.2 → 37.7 | 6.09 → 3.52 | 159.7 → 260.5 |
+| YOLO26n PT | 28.00 → 25.66 | 35.5 → 37.2 | 4.72 → 3.50 | 200.4 → 265.7 |
+
+表中为主测试结果，每个版本各测两个独立进程，每个进程至少测 1.5 秒、42 帧。CPU 加测出现较大波动，部分模型的耗时变化方向也有不同。[全模型性能报告](artifacts/all-model-performance-2026-12-12.md) 列出 44 组 PT 和 ONNX 结果，涵盖检测、分割、姿态、加测、P95、CPU 时间、内存和输出核验。[0.11.8 中英文发布说明](docs/releases/v0.11.8.md) · [上一轮 YOLO26 对照](artifacts/inference-performance-2026-12-12.md)
+
+用 `.\tools\benchmark.ps1 -Format pt` 快测模型前向，ONNX 使用 `-Format onnx`。复测完整图片流程请使用报告中的命令。
+
+### 已发布的 0.11.7
 
 0.11.7 与 NuGet 0.11.6 在同一台 Windows 主机对照，使用 Core i7-12700、RTX 3060 和 640×640 FP32 单帧输入，AVX-512 关闭。表格为中位耗时，箭头方向为 0.11.6 → 0.11.7。图片耗时包含预处理和后处理，Vulkan 耗时包含上传和回读。
 

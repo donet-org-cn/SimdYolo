@@ -644,28 +644,14 @@ public sealed class TensorOps(IComputeBackend backend)
         ValidateShape(x);
         axis = Tensor.Axis(axis, x.Rank);
         if (DeviceScope.For(x) is { } owner) return DeviceOps.Softmax(owner, x, axis);
-        var y = Tensor.Temporary(x.Shape);
+        var y = Tensor.TemporaryUninitialized(x.Shape);
         int inner = Tensor.Count(x.Shape[(axis + 1)..]), size = x.Shape[axis], outer = Tensor.Count(x.Shape[..axis]);
         float[] data = x.Data, target = y.Data;
         if (inner == 1 && size >= Vector<float>.Count)
         {
             // 对一个连续 Softmax 行计算最大值、指数总和与归一化概率。
             // 参数 o：当前连续 Softmax 行的索引。
-            void Row(int o)
-            {
-                int start = o * size, end = start + size, c = start; var maximum = new Vector<float>(float.NegativeInfinity);
-                for (; c <= end - Vector<float>.Count; c += Vector<float>.Count) maximum = Vector.Max(maximum, new Vector<float>(data, c));
-                float max = float.NegativeInfinity;
-                for (int lane = 0; lane < Vector<float>.Count; lane++) max = MathF.Max(max, maximum[lane]);
-                for (; c < end; c++) max = MathF.Max(max, data[c]);
-                var vmax = new Vector<float>(max); var sumVector = Vector<float>.Zero; c = start;
-                for (; c <= end - Vector<float>.Count; c += Vector<float>.Count) { var value = CpuActivation.Exp(new Vector<float>(data, c) - vmax); value.CopyTo(target, c); sumVector += value; }
-                float sum = Vector.Sum(sumVector);
-                for (; c < end; c++) { float value = MathF.Exp(data[c] - max); target[c] = value; sum += value; }
-                var denominator = new Vector<float>(sum); c = start;
-                for (; c <= end - Vector<float>.Count; c += Vector<float>.Count) (new Vector<float>(target, c) / denominator).CopyTo(target, c);
-                for (; c < end; c++) target[c] /= sum;
-            }
+            void Row(int o) => SoftmaxRow(data, target, o * size, size);
             if ((long)outer * size >= 32768 && outer > 1) CpuScheduling.For(0, outer, CpuScheduling.Options, Row);
             else for (int o = 0; o < outer; o++) Row(o);
             return y;
@@ -690,6 +676,23 @@ public sealed class TensorOps(IComputeBackend backend)
         }
         return y;
     }
+    // 先完整读取最大值，允许注意力分块原地归一化。两条路径共用相同的向量归约次序。
+    internal static void SoftmaxRow(float[] data, float[] target, int start, int size)
+    {
+        int end = start + size, c = start; var maximum = new Vector<float>(float.NegativeInfinity);
+        for (; c <= end - Vector<float>.Count; c += Vector<float>.Count) maximum = Vector.Max(maximum, new Vector<float>(data, c));
+        float max = float.NegativeInfinity;
+        for (int lane = 0; lane < Vector<float>.Count; lane++) max = MathF.Max(max, maximum[lane]);
+        for (; c < end; c++) max = MathF.Max(max, data[c]);
+        var vmax = new Vector<float>(max); var sumVector = Vector<float>.Zero; c = start;
+        for (; c <= end - Vector<float>.Count; c += Vector<float>.Count) { var value = CpuActivation.Exp(new Vector<float>(data, c) - vmax); value.CopyTo(target, c); sumVector += value; }
+        float sum = Vector.Sum(sumVector);
+        for (; c < end; c++) { float value = MathF.Exp(data[c] - max); target[c] = value; sum += value; }
+        var denominator = new Vector<float>(sum); c = start;
+        for (; c <= end - Vector<float>.Count; c += Vector<float>.Count) (new Vector<float>(target, c) / denominator).CopyTo(target, c);
+        for (; c < end; c++) target[c] /= sum;
+    }
+
     /// <summary>在 NCHW 张量上计算最大池化或平均池化，可选择是否将填充计入平均值分母。</summary>
     /// <param name="x">输入张量；空间算子使用 NCHW 布局。</param>
     /// <param name="kernel">池化窗口尺寸，或方形深度卷积核的边长。</param>

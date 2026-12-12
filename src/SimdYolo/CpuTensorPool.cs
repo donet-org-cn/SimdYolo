@@ -84,7 +84,7 @@ internal sealed class CpuTensorPool
     // 以数组引用登记存活关系，不能以 Tensor 对象标识判断，因为 Reshape 可能共享底层存储。
     /// <summary>在所有内核完成的图边界扫描仍可达的张量数组，归还不再被引用的临时数组。</summary>
     /// <param name="roots">图中仍可达的张量或对象集合。</param>
-    public void RetainOnly(IEnumerable<object?> roots)
+    public void RetainOnly(object?[] roots)
     {
         live.Clear(); release.Clear();
         // 递归扫描张量及对象集合，登记仍可达的底层数组引用。

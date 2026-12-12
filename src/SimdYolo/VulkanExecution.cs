@@ -16,6 +16,7 @@ public sealed unsafe partial class VulkanBackend
     private readonly Dictionary<Tensor, DeviceStorage> frameInputs = [];
     private readonly Dictionary<int, ulong> tensorPipelines = [];
     private ulong maxPool5Pipeline;
+    private ulong softmaxRowsPipeline;
     private readonly Dictionary<string, ulong> matmul32Pipelines = [];
     private readonly bool matmul32 = Environment.GetEnvironmentVariable("SIMDYOLO_MATMUL32") != "0";
     private readonly Dictionary<int, Tensor> zeros = [];
@@ -79,6 +80,7 @@ public sealed unsafe partial class VulkanBackend
                 foreach (var item in timestampTotals.OrderByDescending(t => t.Value))
                 {
                     string label = (matmul32Pipelines.FirstOrDefault(p => p.Value == item.Key).Key is { } mk ? "matmul32:" + mk : null) ?? winogradTransformPipelines.FirstOrDefault(p => p.Value == item.Key).Key ?? (winogradPipelines.FirstOrDefault(p => p.Value == item.Key).Key is { } wk ? "winograd-gemm:" + wk : convolutionPipelines.FirstOrDefault(p => p.Value == item.Key).Key ?? tensorPipelines.FirstOrDefault(p => p.Value == item.Key).Key.ToString());
+                    if (item.Key == softmaxRowsPipeline) label = "softmax-rows";
                     Console.Error.WriteLine($"GPU_TICKS {item.Value} {(item.Key == maxPool5Pipeline ? "maxpool5" : label)}");
                 }
                 Console.Error.WriteLine($"GPU_FRAME_TICKS {timestampTotals.Values.Aggregate(0UL, (sum, value) => sum + value)} {timestampTotals.Count}");
@@ -265,6 +267,14 @@ public sealed unsafe partial class VulkanBackend
         pushConstants[27] = inputs.Length > 2 ? 1u : 0u;
         pushConstants[28] = (uint)(a.Offset % 256 / 4); pushConstants[29] = (uint)(b.Offset % 256 / 4);
         pushConstants[30] = (uint)(c.Offset % 256 / 4); pushConstants[31] = (uint)(d.Offset % 256 / 4);
+        if (operation == 25 && parameters[2] == 1 && parameters[1] is >= 64 and <= 1024 && workItems is > 0 and <= 65535)
+        {
+            if (softmaxRowsPipeline == 0) softmaxRowsPipeline = CreateNamedPipeline("softmax_rows.spv");
+            Dispatch(softmaxRowsPipeline, a, b, c, d, pushConstants, (uint)workItems);
+            return output;
+        }
+        if (operation is >= 10 and <= 16 && inputs[0].Length == output.Length && inputs[1].Length == output.Length)
+            pushConstants[13] = 1;
         if (operation == 21 && workItems > 0 &&
             parameters[1] == parameters[3] && parameters[2] == parameters[4] &&
             parameters[1] >= 5 && parameters[2] >= 5 &&
@@ -566,6 +576,7 @@ public sealed unsafe partial class VulkanBackend
         foreach (var b in arenas.Concat(uploads)) Free(b); arenas.Clear(); uploads.Clear();
         foreach (ulong p in tensorPipelines.Values) Vk.DestroyPipeline(device, p, null); tensorPipelines.Clear();
         if (maxPool5Pipeline != 0) Vk.DestroyPipeline(device, maxPool5Pipeline, null);
+        if (softmaxRowsPipeline != 0) Vk.DestroyPipeline(device, softmaxRowsPipeline, null);
         foreach (ulong p in matmul32Pipelines.Values) Vk.DestroyPipeline(device, p, null); matmul32Pipelines.Clear();
         if (frameDescriptorPool != 0) Vk.DestroyDescriptorPool(device, frameDescriptorPool, null); frameDescriptorPool = 0;
         if (timestampPool != 0) Vk.DestroyQueryPool(device, timestampPool, null); timestampPool = 0;

@@ -1,0 +1,31 @@
+#version 450
+// One workgroup per contiguous row. The sum keeps the original left-to-right
+// FP32 order so small score differences do not reorder a detection head.
+layout(local_size_x=128) in;
+layout(set=0,binding=0,std430) readonly buffer Input { float a[]; };
+layout(set=0,binding=2,std430) writeonly buffer Output { float c[]; };
+layout(push_constant) uniform Params { uint v[32]; } p;
+shared float maxima[128];
+shared float terms[1024];
+shared float denominator;
+
+void main() {
+    uint lane=gl_LocalInvocationID.x, size=p.v[1], start=gl_WorkGroupID.x*size;
+    float best=uintBitsToFloat(0xff800000);
+    for(uint i=lane;i<size;i+=128) best=max(best,a[p.v[28]+start+i]);
+    maxima[lane]=best;
+    barrier();
+    for(uint step=64;step>0;step>>=1) {
+        if(lane<step) maxima[lane]=max(maxima[lane],maxima[lane+step]);
+        barrier();
+    }
+    for(uint i=lane;i<size;i+=128) terms[i]=exp(a[p.v[28]+start+i]-maxima[0]);
+    barrier();
+    if(lane==0) {
+        precise float total=0.0;
+        for(uint i=0;i<size;i++) total+=terms[i];
+        denominator=total;
+    }
+    barrier();
+    for(uint i=lane;i<size;i+=128) c[p.v[30]+start+i]=terms[i]/denominator;
+}
